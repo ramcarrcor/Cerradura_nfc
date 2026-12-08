@@ -32,8 +32,12 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 | RC522 RST | D22 (GPIO22) | Marcado de sincronisado de relojes y soporta PWM. |
 
 ## 4. Pines que NO debemos usar y por qué
-
+ 1. No se deben de usar del pin 6 al 11 ya que estos están conectados a la memoria flash interna. 
+ 2. Pines 1 y 3: no usar ya que estos son el puerto serie del USB: se usan para cargar programas y para el monitor serie.
+ 3. Pin 0: Si está en nivel bajo al encender, la placa entra en modo de carga en vez de ejecutar tu programa.
+ 4. Pin 12:	Si está en alto al encender, el chip configura mal el voltaje de su memoria y no arranca (Precaución).
 - 
+
 
 ## 5. Visto bueno del profesor
 
