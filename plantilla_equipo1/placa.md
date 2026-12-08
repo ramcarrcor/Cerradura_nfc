@@ -32,7 +32,8 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa:
 | RC522 RST |GPIO 22|Es un pin digital seguro y libre que permite reiniciar el módulo RFID por software sin interferir con el bus SPI|
 
 ## 4. Pines que NO debemos usar y por qué
-
+Pines de la memoria Flash interna (GPIO 6, 7, 8, 9, 10 y 11): Están conectados directamente al chip de memoria donde se guarda tu programa. Si conectas un LED, servo o sensor aquí, la placa se bloqueará o se reiniciará en bucle (boot loop).
+Pines de comunicación serial USB (GPIO 1 / TX y GPIO 3 / RX): Se usan para programar la placa y ver mensajes en el Monitor Serie. Conectar componentes aquí puede impedir que subas tu código o generar señales basura en los LEDs y servos.
 - 
 
 ## 5. Visto bueno del profesor
