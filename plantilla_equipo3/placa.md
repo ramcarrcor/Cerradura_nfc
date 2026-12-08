@@ -45,9 +45,8 @@ flowchart TD
     A([Inicio]) --> B[/al encender mostrar letrero y la cerradura quede cerradad/]
     B --> C{¿hay tarjeta?}
     C -- No --> D[Probar clave]
-    D --> C
-    C -- Sí --> E[Girar y abrir]
-    E --> F([Fin])
+    D --> 
+    
 ```
 
 ![Diagrama de flujo](diagrama_flujo.jpg)
