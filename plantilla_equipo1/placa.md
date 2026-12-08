@@ -17,7 +17,7 @@
 ## 2. Diagrama de pines
 
 Enlace o foto del diagrama de pines (pinout) de nuestra placa:
-https://docs.sunfounder.com/projects/umsk/es/latest/_images/esp32_pinout.jpg
+[https://docs.sunfounder.com/projects/umsk/es/latest/_images/esp32_pinout.jpg](https://cdnx.jumpseller.com/electrosenaelectronica/image/68824817/resize/610/610?1760800179)
 ## 3. Pines que vamos a usar
 
 | Función | Pin | Por qué elegimos ese pin |
