@@ -8,8 +8,8 @@
 #ifndef PINES_H
 #define PINES_H
 
-#define PIN_LED_VERDE   -1   /* hora 2  */
-#define PIN_LED_ROJO    -1   /* hora 2  */
+#define PIN_LED_VERDE   1   /* hora 2  */
+#define PIN_LED_ROJO    1   /* hora 2  */
 #define PIN_BOTON       -1   /* hora 5: el boton BOOT de la placa */
 #define PIN_SERVO       -1   /* hora 4  */
 
