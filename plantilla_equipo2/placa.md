@@ -22,14 +22,14 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 
 | Función | Pin | Por qué elegimos ese pin |
 | --- | --- | --- |
-| LED verde | | |
-| LED rojo | | |
-| Servo | | |
-| SPI SCK | | |
-| SPI MOSI | | |
-| SPI MISO | | |
-| RC522 SS (SDA) | | |
-| RC522 RST | | |
+| LED verde | D25 (GPIO25) | |
+| LED rojo | D26 (GPIO26) | |
+| Servo | D27 (GPIO27) | |
+| SPI SCK | D18 (GPIO18) | |
+| SPI MOSI | D23 (GPIO23) | |
+| SPI MISO | D19 (GPIO19) | |
+| RC522 SS (SDA) | D5 (GPIO5) | |
+| RC522 RST | D22 (GPIO22) | |
 
 ## 4. Pines que NO debemos usar y por qué
 
