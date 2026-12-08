@@ -49,8 +49,7 @@ flowchart TD
     A([Inicio]) --> B[/al encender muedtra un letrero y queda cerrada/]
     B --> C{¿hay llave?}
     C -- si --> D[autorizado]
-    C -- no -->Q[no autorizado]
-    D-->Q --> E([Fin])
+    D--> I([Fin])
 ```
 
 ![Diagrama de flujo](diagrama_flujo.jpg)
