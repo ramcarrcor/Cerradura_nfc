@@ -16,7 +16,7 @@
 
 ## 2. Diagrama de pines
 
-Enlace o foto del diagrama de pines (pinout) de nuestra placa:
+Enlace o foto del diagrama de pines (pinout) de nuestra placa:https://share.google/tHSKNFT0rsjsFn9N9 
 
 ## 3. Pines que vamos a usar
 
