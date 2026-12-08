@@ -49,7 +49,7 @@ flowchart TD
     A([Inicio]) --> B[/al encender muedtra un letrero y queda cerrada/]
     B --> C{¿hay llave?}
     C -- si --> D[autorizado]
-    C -- no -->D[no autorizado]
+    C -- no -->Q[no autorizado]
     D --> E([Fin])
 ```
 
