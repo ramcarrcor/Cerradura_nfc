@@ -24,7 +24,7 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa:
 | --- | --- | --- |
 | LED verde | |Es un pin digital estándar de entrada/salida (GPIO) sin funciones especiales de arranque ni conflictos internos|
 | LED rojo | |Funciona de forma estable como salida digital estándar y está físicamente cerca del GPIO 26, lo que ordena el cableado|
-| Servo | | |
+| Servo | |Soporta señales PWM por hardware de alta precisión y no emite pulsos erráticos al encender la placa|
 | SPI SCK | | |
 | SPI MOSI | | |
 | SPI MISO | | |
