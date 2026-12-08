@@ -56,8 +56,9 @@ flowchart TD
     F--> I([Fin])
     C--no -->G[/usar clave/]
     G-->H[registrar nombre, hora , y intentos]
-    H-->D[autorizado]
-    H-->E[no autorizado]
+    H-->V{esta bien la informacion?}
+    V-- si -->D[autorizado]
+    V-- no -->E[no autorizado]
 ```
 
 ![Diagrama de flujo](diagrama_flujo.jpg)
