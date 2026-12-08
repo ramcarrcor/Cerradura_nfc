@@ -40,5 +40,14 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa:
 - [ ] Revisado antes de conectar
 
 ## 6. Diagrama de flujo de la cerradura (requisitos 1 a 4)
+```mermaid
+flowchart TD
+    A([Inicio]) --> B[/Sacar la llave/]
+    B --> C{¿Es la llave correcta?}
+    C -- No --> D[Probar otra llave]
+    D --> C
+    C -- Sí --> E[Girar y abrir]
+    E --> F([Fin])
+```
 
 ![Diagrama de flujo](diagrama_flujo.jpg)
