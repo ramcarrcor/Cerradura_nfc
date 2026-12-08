@@ -53,10 +53,10 @@ flowchart TD
     C -- No --> B
     C -- Sí --> D{¿Prendieron los leds?}
     D -- No --> G{¿Estan bien las conexiones?}
-    G -- SÍ -->H[/Resetear ESP-32/]
+    G -- Sí -->H[/Resetear ESP-32/]
     H --> D
-
-
+ G -- No -->F[/Realizarlas de nuevo/]
+F-->B
 
 
 
