@@ -49,7 +49,11 @@ flowchart TD
     A([Inicio]) --> B[/al encender muedtra un letrero y queda cerrada/]
     B --> C{¿hay llave?}
     C -- si --> D[autorizado]
+    C--si--> E[autorizado]
     D--> I([Fin])
+    E--> f[led rojo no hay acceso, tres intentos se activa la alarma]
+    E--> I([Fin])
+
 ```
 
 ![Diagrama de flujo](diagrama_flujo.jpg)
