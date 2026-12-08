@@ -8,7 +8,7 @@
 | Dato | Lo que encontramos | Cómo lo supimos |
 | --- | --- | --- |
 | Texto impreso en el módulo metálico | ESP-MODULE-32 | Lectura directa del texto grabado en el blindaje matálico de la placa |
-| Familia del chip (ESP32, ESP32-S3, ESP32-C3) | ESP32 | |
+| Familia del chip (ESP32, ESP32-S3, ESP32-C3) | ESP32 | Por la designación ESP-MODULE-32 y la distribución de pines (Dxx,VN,Vp) |
 | Conector USB | Micro-USB | |
 | Chip convertidor USB-serie (CH340, CP2102 o USB nativo) | CP2102 | |
 | Número de pines de la placa | 30 pines | |
