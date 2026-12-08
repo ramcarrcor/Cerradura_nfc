@@ -8,29 +8,45 @@
 -              escribe el equipo; se prueba en Dev-C++ y se carga en
 -              el ESP32 sin cambiar una coma.
  */
-#include <stdio.h>
-#include "hardware.h"
 
-int main(void)
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/gpio.h"
+
+#define LED_VERDE_GPIO GPIO_NUM_25
+#define LED_ROJO_GPIO  GPIO_NUM_26
+
+static void configurar_leds(void)
 {
-    iniciarHardware();                 /* siempre lo primero */
+    gpio_reset_pin(LED_VERDE_GPIO);
+    gpio_set_direction(LED_VERDE_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(LED_VERDE_GPIO, 0);
+
+    gpio_reset_pin(LED_ROJO_GPIO);
+    gpio_set_direction(LED_ROJO_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(LED_ROJO_GPIO, 0);
+}
+
+void app_main(void)
+{
+    configurar_leds();
     printf("=== CERRADURA NFC v0.2 ===\n");
 
-    ledVerde(1);
-    esperar(500);
-    ledVerde(0);
-    esperar(500);
+    gpio_set_level(LED_VERDE_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    gpio_set_level(LED_VERDE_GPIO, 0);
+    vTaskDelay(pdMS_TO_TICKS(500));
 
-    ledVerde(1);
-    esperar(500);
-    ledVerde(0);
-    esperar(500);
+    gpio_set_level(LED_VERDE_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    gpio_set_level(LED_VERDE_GPIO, 0);
+    vTaskDelay(pdMS_TO_TICKS(500));
 
-    ledVerde(1);
-    esperar(500);
-    ledVerde(0);
+    gpio_set_level(LED_VERDE_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    gpio_set_level(LED_VERDE_GPIO, 0);
 
-    ledRojo(1);                        /* el rojo queda encendido: fin */
+    gpio_set_level(LED_ROJO_GPIO, 1);
     printf("Fin del programa\n");
-    return 0;
 }
