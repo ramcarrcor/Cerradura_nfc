@@ -1,7 +1,9 @@
 /*
  * Archivo:     acceso.c
- * Equipo:      (nombre del equipo e integrantes)
- * Fecha:       (aaaa-mm-dd)
+ * Equipo:      (Kevin Martin De la Rosa Dominguez
+                Fernada Castillo Lopez
+                Enrique Candia Herrera)
+ * Fecha:       (2026-12-08)
  * Descripcion: Cerradura inteligente NFC. Este es el UNICO archivo que
  *              escribe el equipo; se prueba en Dev-C++ y se carga en
  *              el ESP32 sin cambiar una coma.
