@@ -43,9 +43,10 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa:
 ```mermaid
 flowchart TD
     A([Inicio]) --> B[/al encender mostrar letrero y la cerradura quede cerradad/]
-    B --> C{¿hay tarjeta?}
-    C -- No --> D[Probar clave]
-    D --> 
+    B --> C[¿hay tarjeta?]
+    C -->si -->{autorizada}
+    C -->no -->{no autorizada}
+    
     
 ```
 
