@@ -22,9 +22,9 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 
 | Función | Pin | Por qué elegimos ese pin |
 | --- | --- | --- |
-| LED verde | D25 (GPIO25) | |
-| LED rojo | D26 (GPIO26) | |
-| Servo | D27 (GPIO27) | |
+| LED verde | D25 (GPIO25) | Salida digital/ADC2_8 DAC1/soporta PWM. |
+| LED rojo | D26 (GPIO26) | Salida digital/ADC2_9 DAC2/soporta PWM. |
+| Servo | D27 (GPIO27) | Salida digital/ADC2_7 Touch7/soporta PWM (ideal para pulsos de 500-2500 ) |
 | SPI SCK | D18 (GPIO18) | |
 | SPI MOSI | D23 (GPIO23) | |
 | SPI MISO | D19 (GPIO19) | |
