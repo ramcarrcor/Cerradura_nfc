@@ -48,6 +48,4 @@ flowchart TD
     A([Inicio]) --> B{Tengo tenis?}
     B--si-->C[Me pongo tenis]
     B--no-->D[Busco los tenis]
-    D-->B
-    C-->([fin])
 ```
