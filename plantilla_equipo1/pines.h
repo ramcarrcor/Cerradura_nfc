@@ -1,6 +1,6 @@
 /*
  * Archivo:     pines.h
- * Equipo:      (nombre del equipo)
+ * Equipo:      Equipo 1
  * Descripcion: Pines de NUESTRA placa. Se llenan en la hora 1 con la
  *              informacion de placa.md. Un -1 significa "sin conectar".
  *              El profesor revisa este archivo antes de conectar nada.
