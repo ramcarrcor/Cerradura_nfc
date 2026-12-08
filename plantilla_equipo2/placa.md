@@ -36,7 +36,7 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
  2. Pines 1 y 3: no usar ya que estos son el puerto serie del USB: se usan para cargar programas y para el monitor serie.
  3. Pin 0: Si está en nivel bajo al encender, la placa entra en modo de carga en vez de ejecutar tu programa.
  4. Pin 12:	Si está en alto al encender, el chip configura mal el voltaje de su memoria y no arranca (Precaución).
-- 
+
 
 
 ## 5. Visto bueno del profesor
