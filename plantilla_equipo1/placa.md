@@ -23,8 +23,7 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa:
 | Función | Pin | Por qué elegimos ese pin |
 | --- | --- | --- |
 | LED verde | |
-	Es un pin digital estándar de entrada/salida (GPIO) sin funciones especiales de arranque ni conflictos internos.
- |
+	Es un pin digital estándar de entrada/salida (GPIO) sin funciones especiales de arranque ni conflictos internos|
 | LED rojo | | |
 | Servo | | |
 | SPI SCK | | |
