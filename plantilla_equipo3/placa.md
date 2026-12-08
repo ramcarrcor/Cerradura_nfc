@@ -50,7 +50,7 @@ flowchart TD
     B --> C{¿hay llave?}
     C -- si --> D[autorizado]
     C -- no -->Q[no autorizado]
-    D --> E([Fin])
+    DQ --> E([Fin])
 ```
 
 ![Diagrama de flujo](diagrama_flujo.jpg)
