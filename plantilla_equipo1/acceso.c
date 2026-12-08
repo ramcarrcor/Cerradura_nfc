@@ -1,7 +1,7 @@
 /*
  * Archivo:     acceso.c
- * Equipo:      (nombre del equipo e integrantes)
- * Fecha:       (aaaa-mm-dd)
+ * Equipo:      Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova
+ * Fecha:       (2026-12-08)
  * Descripcion: Cerradura inteligente NFC. Este es el UNICO archivo que
  *              escribe el equipo; se prueba en Dev-C++ y se carga en
  *              el ESP32 sin cambiar una coma.
