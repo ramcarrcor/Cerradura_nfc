@@ -25,11 +25,11 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 | LED verde | D25 (GPIO25) | Salida digital/ADC2_8 DAC1/soporta PWM. |
 | LED rojo | D26 (GPIO26) | Salida digital/ADC2_9 DAC2/soporta PWM. |
 | Servo | D27 (GPIO27) | Salida digital/ADC2_7 Touch7/soporta PWM (ideal para pulsos de 500-2500 µs). |
-| SPI SCK | D18 (GPIO18) | |
-| SPI MOSI | D23 (GPIO23) | |
-| SPI MISO | D19 (GPIO19) | |
-| RC522 SS (SDA) | D5 (GPIO5) | |
-| RC522 RST | D22 (GPIO22) | |
+| SPI SCK | D18 (GPIO18) | Marcado como SCK / V_SPI_CLK (reloj VSPI) y soporta PWM. |
+| SPI MOSI | D23 (GPIO23) | Marcado como MOSI / V_SPI_D (datos VSPI) y soporta PWM. |
+| SPI MISO | D19 (GPIO19) | Marcado como MISO / V_SPI_Q (datos VSPI) y soporta PWM. |
+| RC522 SS (SDA) | D5 (GPIO5) | Marcado como GPIO5 / V_SPI_CS0 y soporta PWM. |
+| RC522 RST | D22 (GPIO22) | Marcado como GPIO22 / SCL y soporta PWM. |
 
 ## 4. Pines que NO debemos usar y por qué
 
