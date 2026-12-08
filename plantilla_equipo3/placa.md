@@ -54,7 +54,7 @@ flowchart TD
     D--> I([Fin])
     E--> F[led rojo no hay acceso, tres intentos se activa la alarma]
     F--> I([Fin])
-    C--no-->G[/usar clave/]
+    C--no -->G[/usar clave/]
     G-->H[registrar nombre, hora , y intentos]
     G-->D[autorizado]
     G-->E[no autorizado]
