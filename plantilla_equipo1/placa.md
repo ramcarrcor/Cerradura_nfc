@@ -22,14 +22,14 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa:
 
 | Función | Pin | Por qué elegimos ese pin |
 | --- | --- | --- |
-| LED verde | |Es un pin digital estándar de entrada/salida (GPIO) sin funciones especiales de arranque ni conflictos internos|
-| LED rojo | |Funciona de forma estable como salida digital estándar y está físicamente cerca del GPIO 26, lo que ordena el cableado|
-| Servo | |Soporta señales PWM por hardware de alta precisión y no emite pulsos erráticos al encender la placa|
-| SPI SCK | |Es el pin nativo de reloj del bus VSPI de hardware del ESP32, lo que garantiza máxima velocidad y estabilidad|
-| SPI MOSI | |Es el pin nativo de transmisión de datos del bus VSPI de hardware|
-| SPI MISO | |Es el pin nativo de recepción de datos del bus VSPI de hardware|
-| RC522 SS (SDA) | |Es el pin nativo Chip Select (CS) del bus VSPI; aunque es un pin de arranque, funciona perfecto con módulos SPI|
-| RC522 RST | |Es un pin digital seguro y libre que permite reiniciar el módulo RFID por software sin interferir con el bus SPI|
+| LED verde |GPIO 26|Es un pin digital estándar de entrada/salida (GPIO) sin funciones especiales de arranque ni conflictos internos|
+| LED rojo |GPIO 27|Funciona de forma estable como salida digital estándar y está físicamente cerca del GPIO 26, lo que ordena el cableado|
+| Servo |GPIO 13|Soporta señales PWM por hardware de alta precisión y no emite pulsos erráticos al encender la placa|
+| SPI SCK |GPIO 18|Es el pin nativo de reloj del bus VSPI de hardware del ESP32, lo que garantiza máxima velocidad y estabilidad|
+| SPI MOSI |GPIO 23|Es el pin nativo de transmisión de datos del bus VSPI de hardware|
+| SPI MISO |GPIO 19|Es el pin nativo de recepción de datos del bus VSPI de hardware|
+| RC522 SS (SDA) |GPIO 5|Es el pin nativo Chip Select (CS) del bus VSPI; aunque es un pin de arranque, funciona perfecto con módulos SPI|
+| RC522 RST |GPIO 22|Es un pin digital seguro y libre que permite reiniciar el módulo RFID por software sin interferir con el bus SPI|
 
 ## 4. Pines que NO debemos usar y por qué
 
