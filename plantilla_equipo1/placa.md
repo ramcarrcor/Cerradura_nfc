@@ -7,7 +7,7 @@
 
 | Dato | Lo que encontramos | Cómo lo supimos |
 | --- | --- | --- |
-| Texto impreso en el módulo metálico | |esp-32D |
+| Texto impreso en el módulo metálico |esp-32D |Hay que revisar la impresión del chip del esp |
 | Familia del chip (ESP32, ESP32-S3, ESP32-C3) | | |
 | Conector USB | | |
 | Chip convertidor USB-serie (CH340, CP2102 o USB nativo) | | |
