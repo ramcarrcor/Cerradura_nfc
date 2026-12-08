@@ -28,8 +28,8 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 | SPI SCK | D18 (GPIO18) | Marcado como SCK / V_SPI_CLK (reloj VSPI) y soporta PWM. |
 | SPI MOSI | D23 (GPIO23) | Marcado como MOSI / V_SPI_D (datos VSPI) y soporta PWM. |
 | SPI MISO | D19 (GPIO19) | Marcado como MISO / V_SPI_Q (datos VSPI) y soporta PWM. |
-| RC522 SS (SDA) | D5 (GPIO5) | Marcado como GPIO5 / V_SPI_CS0 y soporta PWM. |
-| RC522 RST | D22 (GPIO22) | Marcado como GPIO22 / SCL y soporta PWM. |
+| RC522 SS (SDA) | D5 (GPIO5) | Marcado de sincronisado de relojes y soporta PWM. |
+| RC522 RST | D22 (GPIO22) | Marcado de sincronisado de relojes y soporta PWM. |
 
 ## 4. Pines que NO debemos usar y por qué
 
