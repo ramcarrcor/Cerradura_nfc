@@ -52,7 +52,16 @@ flowchart TD
     B --> C{¿Esta energizado?}
     C -- No --> B
     C -- Sí --> D{¿Prendieron los leds?}
-      D --> E([Fin])
+    D -- No --> G{¿Estan bien las conexiones?}
+    G -- SÍ -->H[/Resetear ESP-32/]
+    H --> D
+
+
+
+
+
+
+      D -- Sí --> E([Fin])
     
 
 ```
