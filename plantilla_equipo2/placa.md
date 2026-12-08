@@ -11,7 +11,7 @@
 | Familia del chip (ESP32, ESP32-S3, ESP32-C3) | ESP32 | Por la designación ESP-MODULE-32 y la distribución de pines (Dxx,VN,VP). |
 | Conector USB | Micro-USB | Inspección visual del puerto en la parte inferior de la placa. |
 | Chip convertidor USB-serie (CH340, CP2102 o USB nativo) | CP2102 | Integrado cuadrado junto al puerto USB/botón BOOT (confirmable en la carcasa del chip o en el puerto COM de la PC.) |
-| Número de pines de la placa | 30 pines | |
+| Número de pines de la placa | 30 pines | Conteo físico de los pines en las dos filas laterales (15 por lado). |
 | Pin del botón BOOT | GPIO0 | |
 
 ## 2. Diagrama de pines
