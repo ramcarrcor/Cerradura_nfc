@@ -12,12 +12,12 @@
 | Conector USB |USB c con convertidor USB-URAT |Junto a el puerto USB c hay un chip que dice CH340C |
 | Chip convertidor USB-serie (CH340, CP2102 o USB nativo) |CH340C |Junto a el puerto USB c hay un chip que dice CH340C |
 | Número de pines de la placa |38 |Busca el código impreso junto a el CH3450C (HW-394) |
-| Pin del botón BOOT | | |
+| Pin del botón BOOT |GPIO 02 |Consulte la datasheet |
 
 ## 2. Diagrama de pines
 
 Enlace o foto del diagrama de pines (pinout) de nuestra placa:
-[https://docs.sunfounder.com/projects/umsk/es/latest/_images/esp32_pinout.jpg](https://cdnx.jumpseller.com/electrosenaelectronica/image/68824817/resize/610/610?1760800179)
+[[https://docs.sunfounder.com/projects/umsk/es/latest/_images/esp32_pinout.jpg](https://cdnx.jumpseller.com/electrosenaelectronica/image/68824817/resize/610/610?1760800179)](https://cdn.espboards.net/boards/esp32-hw-394/downloads/pinout-high-resolution.45b2eb15.pdf)
 ## 3. Pines que vamos a usar
 
 | Función | Pin | Por qué elegimos ese pin |
