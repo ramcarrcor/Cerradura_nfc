@@ -42,9 +42,9 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa:
 ## 6. Diagrama de flujo de la cerradura (requisitos 1 a 4)
 ```mermaid
 flowchart TD
-    A([Inicio]) --> B[/Sacar la llave/]
-    B --> C{¿Es la llave correcta?}
-    C -- No --> D[Probar otra llave]
+    A([Inicio]) --> B[/al encender mostrar letrero y la cerradura quede cerradad/]
+    B --> C{¿hay tarjeta?}
+    C -- No --> D[Probar clave]
     D --> C
     C -- Sí --> E[Girar y abrir]
     E --> F([Fin])
