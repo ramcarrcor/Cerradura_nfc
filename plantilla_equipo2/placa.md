@@ -9,10 +9,10 @@
 | --- | --- | --- |
 | Texto impreso en el módulo metálico | ESP-MODULE-32 | |
 | Familia del chip (ESP32, ESP32-S3, ESP32-C3) | ESP32 | |
-| Conector USB | | |
-| Chip convertidor USB-serie (CH340, CP2102 o USB nativo) | | |
-| Número de pines de la placa | | |
-| Pin del botón BOOT | | |
+| Conector USB | Micro-USB | |
+| Chip convertidor USB-serie (CH340, CP2102 o USB nativo) | CP2102 | |
+| Número de pines de la placa | 30 pines | |
+| Pin del botón BOOT | GPIO0 | |
 
 ## 2. Diagrama de pines
 
