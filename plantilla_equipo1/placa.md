@@ -8,8 +8,7 @@
 | Dato | Lo que encontramos | Cómo lo supimos |
 | --- | --- | --- |
 | Texto impreso en el módulo metálico |esp-32D |Hay que revisar la impresión del chip del esp |
-| Familia del chip (ESP32, ESP32-S3, ESP32-C3) |Esp32 | El ESP-32D es el blindaje metálico del módulo comercial ESP32-WROOM-32D, que en su interior lleva el microcontrolador ESP32-D0WD de la familia base.
- |
+| Familia del chip (ESP32, ESP32-S3, ESP32-C3) |Esp32 | El ESP-32D es el blindaje metálico del módulo comercial ESP32-WROOM-32D, que en su interior lleva el microcontrolador ESP32-D0WD de la familia base.|
 | Conector USB |USB c con convertidor USB-URAT |Junto a el puerto USB c hay un chip que dice CH340C |
 | Chip convertidor USB-serie (CH340, CP2102 o USB nativo) |CH340C |Junto a el puerto USB c hay un chip que dice CH340C |
 | Número de pines de la placa |38 |Busca el código impreso junto a el CH3450C (HW-394) |
