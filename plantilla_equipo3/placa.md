@@ -48,7 +48,7 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa:https://www.mercad
 flowchart TD
     A([Inicio]) --> B[/al encender muedtra un letrero y queda cerrada/]
     B --> C{¿hay llave?}
-    C -- si --> D[autorizado]
+    C -- si -->Q{esta autorizada}--> D[autorizado]
     C--si--> E[no autorizado]
     D--> I([Fin])
     E--> F[led rojo no hay acceso, tres intentos se activa la alarma]
