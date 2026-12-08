@@ -48,10 +48,11 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 ![Diagrama de flujo](diagrama_flujo.jpg)
 ```mermaid
 flowchart TD
-    A([Inicio]) --> B[/Sacar la llave/]
-    B --> C{¿Es la llave correcta?}
-    C -- No --> D[Probar otra llave]
-    D --> C
-    C -- Sí --> E[Girar y abrir]
-    E --> F([Fin])
+    A([Inicio]) --> B[/Alimetar ESP-32/]
+    B --> C{¿Esta energizado?}
+    C -- No --> B
+    C -- Sí --> D{¿Prendieron los leds?}
+      D --> E([Fin])
+    
+
 ```
