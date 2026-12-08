@@ -43,11 +43,5 @@ Pines de comunicación serial USB (GPIO 1 / TX y GPIO 3 / RX): Se usan para prog
 ## 6. Diagrama de flujo de la cerradura (requisitos 1 a 4)
 
 ![Diagrama de flujo](diagrama_flujo.jpg)
-```mermaid
-flowchart TD
-    A([Inicio]) --> B{Tengo tenis?}
-    B--si-->C[Me pongo tenis]
-    C-->F([fin])
-    B--no-->D[Busco los tenis]
-    D-->B
-```
+<img width="899" height="1599" alt="WhatsApp Image 2026-12-08 at 3 52 41 PM" src="https://github.com/user-attachments/assets/bb425216-3abb-4f13-80bc-bed6f7674e73" />
+
