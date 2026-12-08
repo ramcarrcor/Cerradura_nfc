@@ -25,7 +25,7 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa:
 | LED verde | |Es un pin digital estándar de entrada/salida (GPIO) sin funciones especiales de arranque ni conflictos internos|
 | LED rojo | |Funciona de forma estable como salida digital estándar y está físicamente cerca del GPIO 26, lo que ordena el cableado|
 | Servo | |Soporta señales PWM por hardware de alta precisión y no emite pulsos erráticos al encender la placa|
-| SPI SCK | | |
+| SPI SCK | |Es el pin nativo de reloj del bus VSPI de hardware del ESP32, lo que garantiza máxima velocidad y estabilidad|
 | SPI MOSI | | |
 | SPI MISO | | |
 | RC522 SS (SDA) | | |
