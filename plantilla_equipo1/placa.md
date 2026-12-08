@@ -45,10 +45,9 @@ Pines de comunicación serial USB (GPIO 1 / TX y GPIO 3 / RX): Se usan para prog
 ![Diagrama de flujo](diagrama_flujo.jpg)
 ```mermaid
 flowchart TD
-    A([Inicio]) --> B[/Sacar la llave/]
-    B --> C{¿Es la llave correcta?}
-    C -- No --> D[Probar otra llave]
-    D --> C
-    C -- Sí --> E[Girar y abrir]
-    E --> F([Fin])
+    A([Inicio]) --> B{Tengo tenis?}
+    B--si-->C[Me pongo tenis]
+    B--no-->D[Busco los tenis]
+    D-->B
+    C-->([fin])
 ```
