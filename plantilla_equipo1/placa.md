@@ -41,5 +41,6 @@ https://docs.sunfounder.com/projects/umsk/es/latest/_images/esp32_pinout.jpg
 - [ ] Revisado antes de conectar
 
 ## 6. Diagrama de flujo de la cerradura (requisitos 1 a 4)
+<img width="864" height="1152" alt="image_58ca6e47" src="https://github.com/user-attachments/assets/c14d7675-3765-44fe-bb5e-50074c864104" />
 
 ![Diagrama de flujo](diagrama_flujo.jpg)
