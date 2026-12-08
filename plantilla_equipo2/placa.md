@@ -1,6 +1,6 @@
 # Ficha técnica de nuestra placa
 
-**Equipo:** 
+**Equipo:2** 
 **Integrantes:Kevin De la Rosa,Fernanda Castillo y Enrique Candia** 
 
 ## 1. Identificación
