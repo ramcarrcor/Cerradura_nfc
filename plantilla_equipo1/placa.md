@@ -47,6 +47,7 @@ Pines de comunicación serial USB (GPIO 1 / TX y GPIO 3 / RX): Se usan para prog
 flowchart TD
     A([Inicio]) --> B{Tengo tenis?}
     B--si-->C[Me pongo tenis]
+    C-->([fin])
     B--no-->D[Busco los tenis]
     D-->B
 ```
