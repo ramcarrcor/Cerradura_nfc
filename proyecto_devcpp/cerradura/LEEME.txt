@@ -1,0 +1,17 @@
+PROYECTO DEV-C++ DE LA CERRADURA NFC (simulacion en la computadora)
+
+Copiar esta carpeta "cerradura" al escritorio de cada computadora del laboratorio.
+
+Abrir:      doble clic en cerradura.dev
+Compilar:   F11 (compila y ejecuta)
+Simular:    tecla b = boton BOOT, tecla t = acercar una tarjeta
+
+Archivos:
+  acceso.c       El programa del equipo. Se reemplaza al empezar cada clase
+                 con el acceso.c de su carpeta en GitHub.
+  pines.h        Los pines de su placa. Tambien se descarga de GitHub.
+  hardware.h     NO SE TOCA. Lista de funciones (ledVerde, servoPulso...).
+  hardware_pc.c  NO SE TOCA. Simula LEDs, servo, boton y lector en pantalla.
+
+El proyecto ya trae la opcion -std=c89 -pedantic (Proyecto -> Opciones del
+proyecto -> Parametros -> Compilador de C).

@@ -1,0 +1,3 @@
+Aqui van los ejercicios rapidos de cada hora, uno por integrante.
+Nombre: hNN_tema_nombre.c  (ejemplo: h06_if_ana.c)
+Siempre .c, nunca .cpp. Cada ejercicio es un programa aparte, con su propio main.
