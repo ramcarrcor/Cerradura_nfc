@@ -42,7 +42,47 @@ Pines de comunicación serial USB (GPIO 1 / TX y GPIO 3 / RX): Se usan para prog
 
 ## 6. Diagrama de flujo de la cerradura (requisitos 1 a 4)
 
-![Diagrama de flujo](diagrama_flujo.jpg)f
+![Diagrama de flujo](diagrama_flujo.jpg)
+Mermaid
+
+
+flowchart TD
+    A([Inicio]) --> B[/cerrado/]
+    B --> C["Led verde; Led rojo; servo; Boton; tarjeta; falla;"]
+    C --> D[cerrar puerta]
+
+    %% Rama del botón
+    D --> E{boton}
+    E -- No --> D
+    E -- Sí --> F{Correcto}
+    F -- No --> D
+    F -- Sí --> G["abrir puerta; Led verde on;"]
+
+    %% Rama de la tarjeta (Hoja 1)
+    D --> H{Tarjeta}
+    H -- No --> D
+    H -- Sí --> I{Es la llave}
+
+    I -- No --> J["Encender led rojo; falla = falla + 1;"]
+    J --> K{falla = 3}
+    K -- No --> D
+    K -- Sí --> L[Delay 3s]
+    L --> D
+
+    I -- Sí --> M["abrir puerta; encender led verde;"]
+
+    %% Continuación (Hoja 2: Bitácora y tarjeta maestra)
+    H -- Sí --> N{Es la llave}
+    N -- No --> O[/hora;/]
+    O --> P[/Bitacora/]
+    N -- Sí --> Q[/hora; abierto;/]
+    Q --> P
+    Q --> R{Es la maestra}
+    R -- No --> S((33))
+    R -- Sí --> T{dar de alta}
+    T -- No --> S
+    T -- Sí --> U[Dar de alta]
+    S --> D
   
 <img width="899" height="1599" alt="WhatsApp Image 2026-12-08 at 3 52 25 PM" src="https://github.com/user-attachments/assets/36fc62fb-b23e-4cbb-85b9-b25addf073dc" />
 <img width="899" height="1599" alt="WhatsApp Image 2026-12-08 at 3 52 41 PM" src="https://github.com/user-attachments/assets/f98efec0-f691-4f90-9f64-0f751ce4f46c" />
