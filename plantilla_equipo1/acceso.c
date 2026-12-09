@@ -1,4 +1,8 @@
 /* Archivo: main/main.c */
+/*
+ * Archivo:     acceso.c
+ * Equipo:      Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova
+ */
 /* Descripcion: Mision 8 en ESP-IDF: clave de pulsos en 3 s con while y do-while, bloqueo de 10 s tras 3 fallos, LEDs y servo. */
 
 #include <stdio.h>                  /* Permite usar printf() para mostrar mensajes en el monitor serie. */
