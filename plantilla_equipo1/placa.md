@@ -42,8 +42,7 @@ Pines de comunicación serial USB (GPIO 1 / TX y GPIO 3 / RX): Se usan para prog
 
 ## 6. Diagrama de flujo de la cerradura (requisitos 1 a 4)
 
-![Diagrama de flujo](diagrama_flujo.jpg)
-flowchart TD
+![Diagrama de flujo](diagrama_flujo.jpg)f
     Inicio(["Inicio"]) --> Cerrado[/"cerrado"/]
     Cerrado --> Vars["Led verde; Led rojo; servo; Boton; tarjeta; Falla;"]
     Vars --> Cerrar["Cerrar puerta"]
