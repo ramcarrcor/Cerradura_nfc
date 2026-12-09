@@ -71,7 +71,6 @@ flowchart TD
 
     %% Conector de regreso desde la página 2
     C33(("33")) --> Cerrar
-PagAnt(["Pág. anterior"]) --> Llave2{"Es la llave"}
 
     Llave2 -- "No" --> Hora["hora;"]
     Hora --> Bitacora["Bitacora"]
