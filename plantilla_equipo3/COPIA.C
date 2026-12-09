@@ -10,10 +10,11 @@ static int pin_Boton = 4;
 #define US_MAX 2500       /* 180 grados */
 #define PERIODO_US 20000  /* 20 ms = 50 Hz */
 
-#define CLAVE_PULSOS 3    /* pulsos que abren */
-#define VENTANA_MS   3000 /* tiempo para contar pulsos */
-#define MAX_FALLIDOS 3    /* fallos seguidos para bloquear */
-#define BLOQUEO_S    10   /* segundos de bloqueo */
+#define CLAVE_PULSOS   3    /* pulsos que abren */
+#define VENTANA_MS     3000 /* tiempo para contar pulsos */
+#define MAX_FALLIDOS   3    /* fallos seguidos para bloquear */
+#define BLOQUEO_S      10   /* segundos de bloqueo */
+#define ANTIRREBOTE_MS 50   /* filtro de rebote del boton */
 
 /* Estado del sistema y hora simulada (cambiar a 22 para probar fuera de horario) */
 static int sistemaActivo = 1;
@@ -284,7 +285,7 @@ static int calcularEnHorario(int hora) {
     return (hora >= 7 && hora <= 21);
 }
 
-/* ---------- Requisito 4: clave de pulsos ---------- */
+/* ---------- Requisito 4: clave de pulsos (con antirrebote) ---------- */
 static int contarPulsos(int ventanaMs) {
     int pulsos = 0;
 
@@ -293,27 +294,32 @@ static int contarPulsos(int ventanaMs) {
 
     /* 1. do-while: esperar la primera pulsacion */
     do {
-        esperar_ms(20);
+        esperar_ms(10);
     } while (!leerBoton());
+    esperar_ms(ANTIRREBOTE_MS);          /* antirrebote al PRESIONAR */
     pulsos = 1;
+    printf("Pulso %d\n", pulsos);
 
-    /* 2. Esperar a que suelte el boton (si no, una pulsacion larga cuenta muchas veces) */
+    /* 2. Esperar a que suelte el boton */
     while (leerBoton()) {
         esperar_ms(10);
     }
-    esperar_ms(30);   /* antirrebote */
+    esperar_ms(ANTIRREBOTE_MS);          /* antirrebote al SOLTAR */
 
     /* 3. Contar pulsaciones durante los 3 segundos siguientes */
     unsigned long inicio = tiempoMs();
     while ((tiempoMs() - inicio) < (unsigned long)ventanaMs) {
         if (leerBoton()) {
+            esperar_ms(ANTIRREBOTE_MS);  /* antirrebote al PRESIONAR */
             pulsos++;
+            printf("Pulso %d\n", pulsos);
+
             while (leerBoton()) {
                 esperar_ms(10);
             }
-            esperar_ms(30);   /* antirrebote */
+            esperar_ms(ANTIRREBOTE_MS);  /* antirrebote al SOLTAR */
         }
-        esperar_ms(20);
+        esperar_ms(10);
     }
 
     return pulsos;
