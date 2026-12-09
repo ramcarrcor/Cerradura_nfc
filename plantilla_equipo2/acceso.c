@@ -13,6 +13,7 @@
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "esp_timer.h"
 
 #define LED_VERDE_GPIO   GPIO_NUM_25
 #define LED_ROJO_GPIO    GPIO_NUM_26
@@ -25,6 +26,10 @@
 #define SERVO_FREQ_HZ    50
 #define SERVO_RES        LEDC_TIMER_14_BIT
 #define SERVO_PERIODO_US 20000
+
+#define CLAVE_PULSOS     3
+#define VENTANA_MS       3000
+#define MAX_FALLIDOS     3
 
 static void configurar_hardware(void)
 {
@@ -57,7 +62,6 @@ static void configurar_hardware(void)
     ch_conf.gpio_num = SERVO_GPIO;
     ch_conf.speed_mode = SERVO_MODE;
     ch_conf.channel = SERVO_CHANNEL;
-    ch_conf.intr_type = LEDC_INTR_DISABLE;
     ch_conf.timer_sel = SERVO_TIMER;
     ch_conf.duty = 0;
     ch_conf.hpoint = 0;
@@ -67,6 +71,11 @@ static void configurar_hardware(void)
 static int leer_boton(void)
 {
     return (gpio_get_level(BOTON_GPIO) == 0) ? 1 : 0;
+}
+
+static long tiempo_ms(void)
+{
+    return (long)(esp_timer_get_time() / 1000LL);
 }
 
 static void servo_pulso(int pulso_us)
@@ -80,73 +89,76 @@ static void servo_pulso(int pulso_us)
     ledc_update_duty(SERVO_MODE, SERVO_CHANNEL);
 }
 
-static int pulso_desde_angulo(int angulo)
-{
-    return 500 + (angulo * 2000) / 180;
-}
-
 void app_main(void)
 {
-    char modo;
+    int pulsos;
+    int fallidos;
+    long inicio;
     int anguloAbierto;
-    int presionado;
-    int enHorario;
-    int horaSimulada;
 
-    modo = 'N';
+    fallidos = 0;
     anguloAbierto = 90;
-    presionado = 0;
-    enHorario = 0;
-    horaSimulada = 9;
 
     configurar_hardware();
-    printf("=== CERRADURA NFC v0.7 === modo %c\n", modo);
+    printf("=== CERRADURA NFC v0.8 ===\n");
     servo_pulso(500);
 
-    switch (modo)
+    while (1)
     {
-        case 'N':
-            printf("Manten presionado el boton...\n");
-            vTaskDelay(pdMS_TO_TICKS(3000));
-            presionado = leer_boton();
-            enHorario = (horaSimulada >= 7 && horaSimulada < 21);
+        printf("\nEsperando clave de pulsos...\n");
+        do
+        {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        } while (!leer_boton());
 
-            if (!enHorario)
-            {
-                printf("Fuera de horario\n");
-                gpio_set_level(LED_ROJO_GPIO, 1);
-            }
-            else if (presionado)
-            {
-                printf("Acceso permitido\n");
-                gpio_set_level(LED_VERDE_GPIO, 1);
-                servo_pulso(pulso_desde_angulo(anguloAbierto));
-                vTaskDelay(pdMS_TO_TICKS(3000));
-                servo_pulso(500);
-                gpio_set_level(LED_VERDE_GPIO, 0);
-            }
-            else
-            {
-                printf("Acceso negado\n");
-                gpio_set_level(LED_ROJO_GPIO, 1);
-                vTaskDelay(pdMS_TO_TICKS(1000));
-                gpio_set_level(LED_ROJO_GPIO, 0);
-            }
-            break;
+        while (leer_boton())
+        {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
 
-        case 'M':
-            printf("Mantenimiento: puerta abierta\n");
+        pulsos = 1;
+        inicio = tiempo_ms();
+
+        while ((tiempo_ms() - inicio) < VENTANA_MS)
+        {
+            if (leer_boton())
+            {
+                pulsos = pulsos + 1;
+                while (leer_boton())
+                {
+                    vTaskDelay(pdMS_TO_TICKS(10));
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+
+        printf("Pulsos: %d\n", pulsos);
+
+        if (pulsos == CLAVE_PULSOS)
+        {
+            fallidos = 0;
             gpio_set_level(LED_VERDE_GPIO, 1);
-            servo_pulso(pulso_desde_angulo(anguloAbierto));
-            break;
-
-        case 'B':
-            printf("Cerradura bloqueada\n");
+            servo_pulso(500 + anguloAbierto * 2000 / 180);
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            servo_pulso(500);
+            gpio_set_level(LED_VERDE_GPIO, 0);
+        }
+        else
+        {
+            fallidos = fallidos + 1;
+            printf("Clave incorrecta (%d de %d)\n", fallidos, MAX_FALLIDOS);
             gpio_set_level(LED_ROJO_GPIO, 1);
-            break;
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            gpio_set_level(LED_ROJO_GPIO, 0);
 
-        default:
-            printf("Modo desconocido: %c\n", modo);
-            break;
+            if (fallidos >= MAX_FALLIDOS)
+            {
+                printf("BLOQUEADA 10 segundos\n");
+                gpio_set_level(LED_ROJO_GPIO, 1);
+                vTaskDelay(pdMS_TO_TICKS(10000));
+                gpio_set_level(LED_ROJO_GPIO, 0);
+                fallidos = 0;
+            }
+        }
     }
 }
