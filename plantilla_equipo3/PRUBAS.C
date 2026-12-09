@@ -10,6 +10,10 @@ static int pin_Boton = 4;
 #define US_MAX 2500       /* 180 grados */
 #define PERIODO_US 20000  /* 20 ms = 50 Hz */
 
+/* Estado del sistema y hora simulada (cambiar a 22 para probar fuera de horario) */
+static int sistemaActivo = 1;
+static int horaSimulada  = 10;
+
 #ifdef ESP_PLATFORM
     #include "freertos/FreeRTOS.h"
     #include "freertos/task.h"
@@ -191,6 +195,16 @@ static void imprimirTiempo(unsigned long ms) {
     printf("Tiempo: %02d:%02d:%02d\n", (int)horas, (int)minutos, (int)segundos);
 }
 
+/* Imprime [hh:mm:ss] sin salto de linea, para usarlo como prefijo */
+static void imprimirMarca(unsigned long ms) {
+    unsigned long totalSeg = ms / 1000UL;
+    unsigned long horas    = totalSeg / 3600UL;
+    unsigned long minutos  = (totalSeg % 3600UL) / 60UL;
+    unsigned long segundos = totalSeg % 60UL;
+
+    printf("[%02d:%02d:%02d] ", (int)horas, (int)minutos, (int)segundos);
+}
+
 /* ---------- Mision 4: porcentaje de negados ---------- */
 static void porcentajeNegados(void) {
     int negados  = 3;
@@ -252,12 +266,13 @@ static void secuencia_servo(void) {
     apagar(led_Rojo);
 }
 
+/* ---------- Mision 5: horario permitido de 7 a 21 h ---------- */
+static int calcularEnHorario(int hora) {
+    return (hora >= 7 && hora <= 21);
+}
+
 /* ---------- Mision 5, Requisito 2: condicion de acceso ---------- */
 static int requisito2(void) {
-    /* Estado del sistema y hora simulada (cambiar a 22 para probar acceso = 0) */
-    int sistemaActivo = 1;
-    int horaSimulada  = 10;
-
     /* 1. Avisar y esperar 3 segundos con el boton */
     printf("\n--- Mision 5 / Requisito 2: condicion de acceso ---\n");
     printf("Mantenga presionado el boton durante 3 segundos...\n");
@@ -265,9 +280,10 @@ static int requisito2(void) {
 
     /* 2. Leer el boton y guardarlo */
     int boton = leerBoton();
+    unsigned long horaIntento = tiempoMs();
 
-    /* 3. Horario permitido: de 7 a 21 h */
-    int enHorario = (horaSimulada >= 7 && horaSimulada <= 21);
+    /* 3. Horario permitido */
+    int enHorario = calcularEnHorario(horaSimulada);
 
     /* 4. Acceso = las tres condiciones juntas */
     int acceso = boton && sistemaActivo && enHorario;
@@ -278,24 +294,45 @@ static int requisito2(void) {
     printf("enHorario     = %d\n", enHorario);
     printf("acceso        = %d\n", acceso);
 
+    imprimirMarca(horaIntento);
+    printf("Intento %s\n", acceso ? "PERMITIDO" : "DENEGADO");
+
     return acceso;
 }
 
-/* La puerta solo se abre si acceso = 1 */
-static void intentar_acceso(void) {
-    if (requisito2()) {
+/* ---------- Mision 6: abre o niega (if / else if / else) ---------- */
+static void decidirAcceso(void) {
+    int acceso    = requisito2();
+    int enHorario = calcularEnHorario(horaSimulada);
+
+    printf("\n--- Mision 6: decision ---\n");
+
+    /* Partimos con todo apagado y la puerta cerrada */
+    apagar(led_Verde);
+    apagar(led_Rojo);
+
+    /* 1. Primero lo que descarta todo lo demas: fuera de horario */
+    if (!enHorario) {
+        printf("FUERA DE HORARIO (hora %d): solo se permite de 7 a 21 h\n", horaSimulada);
+        servoPulso(0);
+        prender(led_Rojo);
+    }
+    /* 2. Hay acceso: verde, abrir, esperar 3 s y cerrar */
+    else if (acceso) {
         printf("ACCESO PERMITIDO: abriendo puerta\n");
-        apagar(led_Rojo);
         prender(led_Verde);
         printf("Servo a 90 grados: %d us\n", servoPulso(90));
-        esperar_ms(2000);
+        esperar_ms(3000);
         printf("Servo a 0 grados:  %d us\n", servoPulso(0));
         apagar(led_Verde);
-        prender(led_Rojo);
-    } else {
+    }
+    /* 3. Cualquier otro caso: un destello rojo de 1 segundo */
+    else {
         printf("ACCESO DENEGADO: la puerta sigue cerrada\n");
         servoPulso(0);
         prender(led_Rojo);
+        esperar_ms(1000);
+        apagar(led_Rojo);
     }
 }
 
@@ -311,7 +348,7 @@ void app_main(void) {
     pruebas_calculo();
     secuencia_servo();
     secuencia_mision_3();
-    intentar_acceso();
+    decidirAcceso();
 
     while (1) {
         imprimirTiempo(tiempoMs());
@@ -324,7 +361,7 @@ int main(void) {
     pruebas_calculo();
     secuencia_servo();
     secuencia_mision_3();
-    intentar_acceso();
+    decidirAcceso();
 
     for (int i = 0; i < 5; i++) {
         imprimirTiempo(tiempoMs());
