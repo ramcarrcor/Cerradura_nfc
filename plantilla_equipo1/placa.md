@@ -45,11 +45,42 @@ Pines de comunicación serial USB (GPIO 1 / TX y GPIO 3 / RX): Se usan para prog
 ![Diagrama de flujo](diagrama_flujo.jpg)
 ```mermaid
 flowchart TD
-    A([Inicio]) --> B[/Sacar la llave/]
-    B --> C{¿Es la llave correcta?}
-    C -- No --> D[Probar otra llave]
-    D --> C
-    C -- Sí --> E[Girar y abrir]
+  A([Inicio]) --> B[/cerrado/]
+    B --> C["Led verde; Led rojo; servo; Boton; tarjeta; falla;"]
+    C --> D[cerrar puerta]
+
+    %% Rama del botón
+    D --> E{boton}
+    E -- No --> D
+    E -- Sí --> F{Correcto}
+    F -- No --> D
+    F -- Sí --> G["abrir puerta; Led verde on;"]
+
+    %% Rama de la tarjeta (Hoja 1)
+    D --> H{Tarjeta}
+    H -- No --> D
+    H -- Sí --> I{Es la llave}
+
+    I -- No --> J["Encender led rojo; falla = falla + 1;"]
+    J --> K{falla = 3}
+    K -- No --> D
+    K -- Sí --> L[Delay 3s]
+    L --> D
+
+    I -- Sí --> M["abrir puerta; encender led verde;"]
+
+    %% Continuación (Hoja 2: Bitácora y tarjeta maestra)
+    H -- Sí --> N{Es la llave}
+    N -- No --> O[/hora;/]
+    O --> P[/Bitacora/]
+    N -- Sí --> Q[/hora; abierto;/]
+    Q --> P
+    Q --> R{Es la maestra}
+    R -- No --> S((33))
+    R -- Sí --> T{dar de alta}
+    T -- No --> S
+    T -- Sí --> U[Dar de alta]
+    S --> D
     E --> F([Fin])
 ```
 
