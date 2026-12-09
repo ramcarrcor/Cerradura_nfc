@@ -11,7 +11,7 @@
 #define PIN_LED_VERDE   1   /* hora 2  */
 #define PIN_LED_ROJO    1   /* hora 2  */
 #define PIN_BOTON       -1   /* hora 5: el boton BOOT de la placa */
-#define PIN_SERVO       -1   /* hora 4  */
+#define PIN_SERVO       1   /* hora 4  */
 
 /* Lector RC522 (hora 14), bus SPI */
 #define PIN_SPI_SCK     -1
