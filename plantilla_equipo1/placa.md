@@ -93,6 +93,7 @@ subgraph P1["Página 1"]
     c33 --> ciclo
     E --> F([Fin])
 ```
+![video](Ejercicio_5.mp4)
 
 <img width="899" height="1599" alt="WhatsApp Image 2026-12-08 at 3 52 25 PM" src="https://github.com/user-attachments/assets/36fc62fb-b23e-4cbb-85b9-b25addf073dc" />
 <img width="899" height="1599" alt="WhatsApp Image 2026-12-08 at 3 52 41 PM" src="https://github.com/user-attachments/assets/f98efec0-f691-4f90-9f64-0f751ce4f46c" />
