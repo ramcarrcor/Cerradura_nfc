@@ -45,7 +45,8 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 
 ## 6. Diagrama de flujo de la cerradura (requisitos 1 a 4)
 
-![Diagrama de flujo](diagrama_flujo.jpg)
+![Diagrama de flujo](diagrama_flujo.jpg)    
+![Misiones](mision_1.jpg) 
 ```mermaid
 flowchart TD
     A([Inicio]) --> B[/Mostrar datos iniciales y mantener cerrada/]
