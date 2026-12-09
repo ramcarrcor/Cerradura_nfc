@@ -30,6 +30,9 @@
 #define CLAVE_PULSOS     3
 #define VENTANA_MS       3000
 #define MAX_FALLIDOS     3
+#define PASO_GRADOS      10
+#define PAUSA_ABRIR_MS   100
+#define PAUSA_CERRAR_MS  180
 
 static void configurar_hardware(void)
 {
@@ -93,6 +96,8 @@ void app_main(void)
 {
     int pulsos;
     int fallidos;
+    int angulo;
+    int i;
     long inicio;
     int anguloAbierto;
 
@@ -100,7 +105,7 @@ void app_main(void)
     anguloAbierto = 90;
 
     configurar_hardware();
-    printf("=== CERRADURA NFC v0.8 ===\n");
+    printf("=== CERRADURA NFC v0.9 ===\n");
     servo_pulso(500);
 
     while (1)
@@ -138,9 +143,23 @@ void app_main(void)
         {
             fallidos = 0;
             gpio_set_level(LED_VERDE_GPIO, 1);
-            servo_pulso(500 + anguloAbierto * 2000 / 180);
+
+            /* Abre de 0 a 90 grados de 10 en 10 */
+            for (angulo = 0; angulo <= anguloAbierto; angulo += PASO_GRADOS)
+            {
+                servo_pulso(500 + angulo * 2000 / 180);
+                vTaskDelay(pdMS_TO_TICKS(PAUSA_ABRIR_MS));
+            }
+
             vTaskDelay(pdMS_TO_TICKS(3000));
-            servo_pulso(500);
+
+            /* Cierra de 90 a 0 grados mas lento que la apertura */
+            for (angulo = anguloAbierto; angulo >= 0; angulo -= PASO_GRADOS)
+            {
+                servo_pulso(500 + angulo * 2000 / 180);
+                vTaskDelay(pdMS_TO_TICKS(PAUSA_CERRAR_MS));
+            }
+
             gpio_set_level(LED_VERDE_GPIO, 0);
         }
         else
@@ -153,10 +172,17 @@ void app_main(void)
 
             if (fallidos >= MAX_FALLIDOS)
             {
-                printf("BLOQUEADA 10 segundos\n");
-                gpio_set_level(LED_ROJO_GPIO, 1);
-                vTaskDelay(pdMS_TO_TICKS(10000));
-                gpio_set_level(LED_ROJO_GPIO, 0);
+                printf("BLOQUEADA: ");
+                for (i = 10; i > 0; i--)
+                {
+                    printf("%d ", i);
+                    fflush(stdout);
+                    gpio_set_level(LED_ROJO_GPIO, 1);
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                    gpio_set_level(LED_ROJO_GPIO, 0);
+                    vTaskDelay(pdMS_TO_TICKS(500));
+                }
+                printf("\nDesbloqueada\n");
                 fallidos = 0;
             }
         }
