@@ -16,6 +16,13 @@ static int pin_Boton = 4;
 #define BLOQUEO_S      10   /* segundos de bloqueo */
 #define ANTIRREBOTE_MS 50   /* filtro de rebote del boton */
 
+/* Requisito 6: barrido suave del servo */
+#define ANGULO_ABIERTO 90   /* grados con la puerta abierta */
+#define PASO_GRADOS    10   /* de cuantos grados en cuantos */
+#define PULSOS_PASO    3    /* pulsos PWM por paso (3 x 20 ms = 60 ms) */
+#define PAUSA_PASO_MS  50   /* pausa extra entre pasos (probar 30, 50, 100) */
+#define PULSOS_FIJO    25   /* pulsos para mover y sostener (~500 ms) */
+
 /* Estado del sistema y hora simulada (cambiar a 22 para probar fuera de horario) */
 static int sistemaActivo = 1;
 static int horaSimulada  = 10;
@@ -60,12 +67,12 @@ static int fallidos = 0;
         return (unsigned long)(esp_timer_get_time() / 1000ULL);
     }
 
-    /* Envia pulsos PWM por software a 50 Hz durante ~500 ms */
-    static void servo_escribir_us(int us) {
+    /* Envia 'pulsos' pulsos PWM por software a 50 Hz (cada uno dura 20 ms) */
+    static void servo_escribir_us(int us, int pulsos) {
         if (us < US_MIN) us = US_MIN;
         if (us > US_MAX) us = US_MAX;
 
-        for (int i = 0; i < 25; i++) {
+        for (int i = 0; i < pulsos; i++) {
             int64_t inicio = esp_timer_get_time();
             gpio_set_level(pin_Servo, 1);
             while ((esp_timer_get_time() - inicio) < us) {
@@ -162,23 +169,33 @@ static int fallidos = 0;
     static void prender(int pin) { printf("[SIMULACION] Prende pin %d\n", pin); }
     static void apagar(int pin)  { printf("[SIMULACION] Apaga pin %d\n", pin); }
 
-    static void servo_escribir_us(int us) {
-        printf("[SIMULACION] Servo pulso = %d us\n", us);
-        esperar_ms(500);
+    static void servo_escribir_us(int us, int pulsos) {
+        printf("[SIMULACION] Servo pulso = %d us (%d pulsos)\n", us, pulsos);
+        esperar_ms(pulsos * 20);
     }
 
     /* En la PC cada 'b' es una pulsacion corta: devuelve 1 una sola vez */
     static int leerBoton(void) { return hay_tecla_b(); }
 #endif
 
-/* ---------- Servo: grados -> microsegundos ---------- */
-static int servoPulso(int grados) {
+/* ---------- Servo: grados -> microsegundos (formula de la mision 4) ---------- */
+static int servoMover(int grados, int pulsos) {
     if (grados < 0)   grados = 0;
     if (grados > 180) grados = 180;
 
     int us = US_MIN + grados * (US_MAX - US_MIN) / 180;
-    servo_escribir_us(us);
+    servo_escribir_us(us, pulsos);
     return us;
+}
+
+/* Mueve y sostiene ~500 ms (para posiciones fijas) */
+static int servoPulso(int grados) {
+    return servoMover(grados, PULSOS_FIJO);
+}
+
+/* Un paso corto del barrido (~60 ms) */
+static int servoPaso(int grados) {
+    return servoMover(grados, PULSOS_PASO);
 }
 
 /* ---------- Mision 4: dos ordenes de la formula ---------- */
@@ -325,94 +342,5 @@ static int contarPulsos(int ventanaMs) {
     return pulsos;
 }
 
-/* ---------- Requisito 5: bloqueo tras tres fallos seguidos ---------- */
-static void bloquear(int segundos) {
-    printf("BLOQUEADA por %d segundos (rojo encendido)\n", segundos);
-    apagar(led_Verde);
-    prender(led_Rojo);
-    esperar_ms(segundos * 1000);
-    apagar(led_Rojo);
-    fallidos = 0;
-    printf("Bloqueo terminado\n");
-}
-
-/* ---------- Mision 6: abre o niega (if / else if / else) ---------- */
-static void decidirAcceso(void) {
-    int pulsos    = contarPulsos(VENTANA_MS);
-    int claveOk   = (pulsos == CLAVE_PULSOS);
-    int enHorario = calcularEnHorario(horaSimulada);
-    int acceso    = claveOk && sistemaActivo && enHorario;
-
-    imprimirMarca(tiempoMs());
-    printf("Pulsos = %d\n", pulsos);
-    printf("claveOk       = %d\n", claveOk);
-    printf("sistemaActivo = %d\n", sistemaActivo);
-    printf("horaSimulada  = %d\n", horaSimulada);
-    printf("enHorario     = %d\n", enHorario);
-    printf("acceso        = %d\n", acceso);
-
-    apagar(led_Verde);
-    apagar(led_Rojo);
-
-    /* 1. Primero lo que descarta todo lo demas: fuera de horario */
-    if (!enHorario) {
-        printf("FUERA DE HORARIO (hora %d): solo se permite de 7 a 21 h\n", horaSimulada);
-        servoPulso(0);
-        prender(led_Rojo);
-        esperar_ms(2000);
-        apagar(led_Rojo);
-    }
-    /* 2. Hay acceso: verde, abrir, esperar 3 s y cerrar; un acierto reinicia la cuenta */
-    else if (acceso) {
-        fallidos = 0;
-        printf("ACCESO PERMITIDO: abriendo puerta\n");
-        prender(led_Verde);
-        printf("Servo a 90 grados: %d us\n", servoPulso(90));
-        esperar_ms(3000);
-        printf("Servo a 0 grados:  %d us\n", servoPulso(0));
-        apagar(led_Verde);
-    }
-    /* 3. Cualquier otro caso: fallo, destello rojo de 1 s */
-    else {
-        fallidos++;
-        printf("CLAVE INCORRECTA (%d de %d)\n", fallidos, MAX_FALLIDOS);
-        servoPulso(0);
-        prender(led_Rojo);
-        esperar_ms(1000);
-        apagar(led_Rojo);
-
-        if (fallidos >= MAX_FALLIDOS) {
-            bloquear(BLOQUEO_S);
-        }
-    }
-}
-
-#ifdef ESP_PLATFORM
-void app_main(void) {
-    iniciarHardware();
-    pruebas_calculo();
-    secuencia_servo();
-    secuencia_mision_3();
-    apagar(led_Rojo);
-    imprimirTiempo(tiempoMs());
-
-    /* Requisito 4: la cerradura nunca se apaga */
-    while (1) {
-        decidirAcceso();
-    }
-}
-#else
-int main(void) {
-    iniciarHardware();
-    pruebas_calculo();
-    secuencia_servo();
-    secuencia_mision_3();
-    apagar(led_Rojo);
-    imprimirTiempo(tiempoMs());
-
-    while (1) {
-        decidirAcceso();
-    }
-    return 0;
-}
-#endif
+/* ---------- Requisito 6: la puerta abre suave (for de 0 a 90) ---------- */
+static
