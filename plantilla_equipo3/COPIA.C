@@ -13,11 +13,13 @@ static int pin_Boton = 4;
 #define US_MAX 2500       /* 180 grados */
 #define PERIODO_US 20000  /* 20 ms = 50 Hz */
 
-#define CLAVE_PULSOS   3    /* pulsos que abren */
-#define VENTANA_MS     3000 /* tiempo para contar pulsos */
-#define MAX_FALLIDOS   3    /* fallos seguidos para bloquear */
-#define BLOQUEO_S      10   /* segundos de bloqueo */
-#define ANTIRREBOTE_MS 50   /* filtro de rebote del boton */
+#define CLAVE_PULSOS      3    /* pulsos que abren */
+#define VENTANA_MS        3000 /* tiempo para contar pulsos */
+#define MAX_FALLIDOS      3    /* fallos seguidos para bloquear */
+#define BLOQUEO_S         10   /* segundos de bloqueo */
+#define ANTIRREBOTE_MS    50   /* filtro de rebote del boton */
+#define DESTELLOS_FALLO   3    /* parpadeos del LED rojo por clave incorrecta */
+#define PAUSA_FALLO_MS    200  /* duracion de cada encendido/apagado en fallo */
 
 /* Requisito 6: barrido suave del servo */
 #define ANGULO_ABIERTO 90   /* grados con la puerta abierta */
@@ -25,6 +27,12 @@ static int pin_Boton = 4;
 #define PULSOS_PASO    5    /* pulsos PWM por paso (5 x 20 ms = 100 ms) */
 #define PAUSA_PASO_MS  50   /* pausa extra entre pasos (probar 30, 50, 100) */
 #define PULSOS_FIJO    25   /* pulsos para mover y sostener (~500 ms) */
+
+/* Mision 10: alarma con ciclos for anidados */
+#define RONDAS_ALARMA      3
+#define DESTELLOS_ALARMA   3
+#define PAUSA_DESTELLO_MS  80
+#define PAUSA_RONDA_MS     250
 
 /* Estado del sistema y hora simulada (cambiar a 22 para probar fuera de horario) */
 static int sistemaActivo = 1;
@@ -353,17 +361,20 @@ static int contarPulsos(int ventanaMs) {
     return pulsos;
 }
 
-/* ---------- Requisito 6: la puerta abre suave (for de 0 a 90) ---------- */
+/* ---------- Requisito 6 + Mision 10: abrir suave con barra de progreso ---------- */
 static void abrirPuerta(void) {
-    printf("Abriendo: ");
-    fflush(stdout);
+    printf("Abriendo:\n");
     for (int grados = 0; grados <= ANGULO_ABIERTO; grados += PASO_GRADOS) {
+        int bloques = grados / 10;
         servoPaso(grados);
-        printf("%d ", grados);
-        fflush(stdout);              /* el numero aparece de inmediato */
+        printf("%3d deg [", grados);
+        for (int b = 0; b < bloques; b++) {
+            printf("#");
+        }
+        printf("]\n");
+        fflush(stdout);
         esperar_ms(PAUSA_PASO_MS);
     }
-    printf("\n");
     servoPulso(ANGULO_ABIERTO);      /* sostener abierto */
 }
 
@@ -381,12 +392,36 @@ static void cerrarPuerta(void) {
     servoPulso(0);                   /* sostener cerrado */
 }
 
-/* ---------- Requisito 5 y 6: bloqueo con cuenta regresiva ---------- */
+/* ---------- Mision 10: alarma de 3 rondas x 3 destellos rapidos ---------- */
+static void sonarAlarma(void) {
+    printf("ALARMA (%d rondas de %d destellos rapidos):\n",
+           RONDAS_ALARMA, DESTELLOS_ALARMA);
+    for (int ronda = 1; ronda <= RONDAS_ALARMA; ronda++) {
+        printf("  Ronda %d: ", ronda);
+        fflush(stdout);
+        for (int destello = 1; destello <= DESTELLOS_ALARMA; destello++) {
+            prender(led_Rojo);
+            esperar_ms(PAUSA_DESTELLO_MS);
+            apagar(led_Rojo);
+            esperar_ms(PAUSA_DESTELLO_MS);
+            printf("* ");
+            fflush(stdout);
+        }
+        printf("\n");
+        esperar_ms(PAUSA_RONDA_MS);
+    }
+}
+
+/* ---------- Requisito 5 y 6 + Mision 10: alarma y bloqueo con cuenta regresiva ---------- */
 static void bloquear(int segundos) {
     printf("BLOQUEADA por %d segundos\n", segundos);
     apagar(led_Verde);
     apagar(led_Rojo);
 
+    /* 1. Alarma antes de la cuenta regresiva */
+    sonarAlarma();
+
+    /* 2. Cuenta regresiva */
     printf("Cuenta regresiva: ");
     fflush(stdout);
     for (int cuenta = segundos; cuenta >= 1; cuenta--) {
@@ -439,14 +474,17 @@ static void decidirAcceso(void) {
         cerrarPuerta();
         apagar(led_Verde);
     }
-    /* 3. Cualquier otro caso: fallo, destello rojo de 1 s */
+    /* 3. Cualquier otro caso: fallo, LED rojo parpadea 3 veces */
     else {
         fallidos++;
         printf("CLAVE INCORRECTA (%d de %d)\n", fallidos, MAX_FALLIDOS);
         servoPulso(0);
-        prender(led_Rojo);
-        esperar_ms(1000);
-        apagar(led_Rojo);
+        for (int p = 0; p < DESTELLOS_FALLO; p++) {
+            prender(led_Rojo);
+            esperar_ms(PAUSA_FALLO_MS);
+            apagar(led_Rojo);
+            esperar_ms(PAUSA_FALLO_MS);
+        }
 
         if (fallidos >= MAX_FALLIDOS) {
             bloquear(BLOQUEO_S);
