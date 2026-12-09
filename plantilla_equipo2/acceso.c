@@ -28,8 +28,10 @@
 #define SERVO_PERIODO_US 20000
 
 #define CLAVE_PULSOS     3
+#define PULSOS_BITACORA  5
 #define VENTANA_MS       3000
 #define MAX_FALLIDOS     3
+#define CAP_BITACORA     10
 
 /* Prototipos antes de app_main */
 static void configurar_hardware(void);
@@ -49,13 +51,20 @@ static void abrirPuerta(int segundos);
 static void negar_acceso(void);
 static void bloquear(int segundos, int rondasAlarma);
 
-/* Estado compartido entre funciones sin parametros */
+static void registrarIntento(long horas[], int resultados[], int total, long horaMs, int resultado);
+static void mostrarBitacora(long horas[], int resultados[], int total, int exitosos);
+
+/* Estado compartido del modulo */
 static int fallidos = 0;
 static int anguloAbierto = 90;
+static long horas_bitacora[CAP_BITACORA];
+static int resultados_bitacora[CAP_BITACORA];
+static int total_intentos = 0;
+static int total_exitosos = 0;
 
 /*
- * Ficha: configurar_hardware
- * Proposito: Configura LEDs (GPIO 25, 26), boton (GPIO 4) y PWM del servo (GPIO 27).
+- Ficha: configurar_hardware
+- Proposito: Configura LEDs (GPIO 25, 26), boton (GPIO 4) y PWM del servo (GPIO 27).
  */
 static void configurar_hardware(void)
 {
@@ -95,8 +104,8 @@ static void configurar_hardware(void)
 }
 
 /*
- * Ficha: leer_boton
- * Proposito: Devuelve 1 si el boton esta presionado (nivel bajo), 0 si no.
+- Ficha: leer_boton
+- Proposito: Devuelve 1 si el boton esta presionado (nivel bajo), 0 si no.
  */
 static int leer_boton(void)
 {
@@ -104,8 +113,8 @@ static int leer_boton(void)
 }
 
 /*
- * Ficha: tiempo_ms
- * Proposito: Devuelve el tiempo transcurrido del sistema en milisegundos.
+- Ficha: tiempo_ms
+- Proposito: Devuelve el tiempo transcurrido del sistema en milisegundos.
  */
 static long tiempo_ms(void)
 {
@@ -113,8 +122,8 @@ static long tiempo_ms(void)
 }
 
 /*
- * Ficha: servo_pulso
- * Proposito: Envia un pulso en microsegundos al servomotor mediante LEDC.
+- Ficha: servo_pulso
+- Proposito: Envia un pulso en microsegundos al servomotor mediante LEDC.
  */
 static void servo_pulso(int pulso_us)
 {
@@ -128,8 +137,8 @@ static void servo_pulso(int pulso_us)
 }
 
 /*
- * Ficha: pulsoDesdeAngulo
- * Proposito: Calcula el pulso en microsegundos correspondiente a un angulo.
+- Ficha: pulsoDesdeAngulo
+- Proposito: Calcula el pulso en microsegundos correspondiente a un angulo.
  */
 static int pulsoDesdeAngulo(int angulo)
 {
@@ -137,8 +146,8 @@ static int pulsoDesdeAngulo(int angulo)
 }
 
 /*
- * Ficha: moverMotor
- * Proposito: Mueve el servomotor al angulo indicado usando pulsoDesdeAngulo.
+- Ficha: moverMotor
+- Proposito: Mueve el servomotor al angulo indicado usando pulsoDesdeAngulo.
  */
 static void moverMotor(int angulo)
 {
@@ -146,8 +155,8 @@ static void moverMotor(int angulo)
 }
 
 /*
- * Ficha: parpadearRojo
- * Proposito: Parpadea el LED rojo una cantidad de veces con pausa ms.
+- Ficha: parpadearRojo
+- Proposito: Parpadea el LED rojo una cantidad de veces con pausa ms.
  */
 static void parpadearRojo(int veces, int ms)
 {
@@ -163,8 +172,8 @@ static void parpadearRojo(int veces, int ms)
 }
 
 /*
- * Ficha: contarPulsos
- * Proposito: Cuenta las pulsaciones dentro de ventanaMs tras la primera presion.
+- Ficha: contarPulsos
+- Proposito: Cuenta las pulsaciones dentro de ventanaMs tras la primera presion.
  */
 static int contarPulsos(int ventanaMs)
 {
@@ -188,8 +197,8 @@ static int contarPulsos(int ventanaMs)
 }
 
 /*
- * Ficha: imprimirHora
- * Proposito: Imprime el tiempo en formato [hh:mm:ss] a partir de milisegundos.
+- Ficha: imprimirHora
+- Proposito: Imprime el tiempo en formato [hh:mm:ss] a partir de milisegundos.
  */
 static void imprimirHora(long ms)
 {
@@ -208,19 +217,19 @@ static void imprimirHora(long ms)
 }
 
 /*
- * Ficha: mostrar_letrero
- * Proposito: Muestra el encabezado inicial y coloca el servo cerrado en 500 us.
+- Ficha: mostrar_letrero
+- Proposito: Muestra el encabezado inicial y coloca el servo cerrado en 500 us.
  */
 static void mostrar_letrero(void)
 {
-    printf("=== CERRADURA NFC v1.1 ===\n");
+    printf("=== CERRADURA NFC v1.3 ===\n");
     fflush(stdout);
     moverMotor(0);
 }
 
 /*
- * Ficha: esperar_primera_pulsacion
- * Proposito: Espera a que se presione el boton por primera vez y a que se suelte.
+- Ficha: esperar_primera_pulsacion
+- Proposito: Espera a que se presione el boton por primera vez y a que se suelte.
  */
 static void esperar_primera_pulsacion(void)
 {
@@ -238,8 +247,8 @@ static void esperar_primera_pulsacion(void)
 }
 
 /*
- * Ficha: abrirPuerta
- * Proposito: Enciende LED verde, abre y cierra suavemente con barra de progreso.
+- Ficha: abrirPuerta
+- Proposito: Enciende LED verde, abre y cierra suavemente con barra de progreso.
  */
 static void abrirPuerta(int segundos)
 {
@@ -276,8 +285,8 @@ static void abrirPuerta(int segundos)
 }
 
 /*
- * Ficha: bloquear
- * Proposito: Ejecuta rondas de alarma y cuenta regresiva en LED rojo.
+- Ficha: bloquear
+- Proposito: Ejecuta rondas de alarma y cuenta regresiva en LED rojo.
  */
 static void bloquear(int segundos, int rondasAlarma)
 {
@@ -305,8 +314,8 @@ static void bloquear(int segundos, int rondasAlarma)
 }
 
 /*
- * Ficha: negar_acceso
- * Proposito: Suma un fallo, destella el LED rojo 1 s y llama a bloquear si llega a 3.
+- Ficha: negar_acceso
+- Proposito: Suma un fallo, destella el LED rojo y llama a bloquear si llega a 3.
  */
 static void negar_acceso(void)
 {
@@ -321,9 +330,56 @@ static void negar_acceso(void)
     }
 }
 
+/*
+- Ficha: registrarIntento
+- Proposito: Guarda hora y resultado (1 exito, 0 fallo) en posicion total % 10.
+ */
+static void registrarIntento(long horas[], int resultados[], int total, long horaMs, int resultado)
+{
+    int idx;
+
+    idx = total % CAP_BITACORA;
+    horas[idx] = horaMs;
+    resultados[idx] = resultado;
+}
+
+/*
+- Ficha: mostrarBitacora
+- Proposito: Imprime en orden los ultimos intentos (hasta 10) y total de exitosos.
+ */
+static void mostrarBitacora(long horas[], int resultados[], int total, int exitosos)
+{
+    int cantidad;
+    int inicio_logico;
+    int k;
+    int idx;
+
+    printf("\n=== BITACORA (ULTIMOS %d INTENTOS) ===\n", CAP_BITACORA);
+    if (total <= 0)
+    {
+        printf("Sin intentos registrados.\n");
+    }
+    else
+    {
+        cantidad = (total < CAP_BITACORA) ? total : CAP_BITACORA;
+        inicio_logico = total - cantidad;
+
+        for (k = 0; k < cantidad; k++)
+        {
+            idx = (inicio_logico + k) % CAP_BITACORA;
+            printf("#%d -> ", inicio_logico + k + 1);
+            imprimirHora(horas[idx]);
+            printf("%s\n", (resultados[idx] == 1) ? "EXITO" : "FALLO");
+        }
+    }
+    printf("Total de intentos exitosos: %d\n", exitosos);
+    fflush(stdout);
+}
+
 void app_main(void)
 {
     int pulsos;
+    long ahora_ms;
 
     configurar_hardware();
     mostrar_letrero();
@@ -331,10 +387,30 @@ void app_main(void)
     while (1)
     {
         pulsos = contarPulsos(VENTANA_MS);
-        imprimirHora(tiempo_ms());
+        ahora_ms = tiempo_ms();
+        imprimirHora(ahora_ms);
         printf("Pulsos: %d\n", pulsos);
         fflush(stdout);
 
+        if (pulsos == PULSOS_BITACORA)
+        {
+            mostrarBitacora(horas_bitacora, resultados_bitacora, total_intentos, total_exitosos);
+        }
+        else if (pulsos == CLAVE_PULSOS)
+        {
+            registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahora_ms, 1);
+            total_intentos = total_intentos + 1;
+            total_exitosos = total_exitosos + 1;
+            abrirPuerta(3);
+        }
+        else
+        {
+            registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahora_ms, 0);
+            total_intentos = total_intentos + 1;
+            negar_acceso();
+        }
+    }
+}
         if (pulsos == CLAVE_PULSOS) { abrirPuerta(3); }
         else { negar_acceso(); }
     }
