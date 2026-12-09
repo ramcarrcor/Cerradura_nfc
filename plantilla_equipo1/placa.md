@@ -44,46 +44,52 @@ Pines de comunicación serial USB (GPIO 1 / TX y GPIO 3 / RX): Se usan para prog
 
 ![Diagrama de flujo](diagrama_flujo.jpg)
 ```mermaid
-flowchart TD
-    Inicio(["Inicio"]) --> Cerrado[/"cerrado"/]
-    Cerrado --> Vars["Led verde; Led rojo; servo; Boton; tarjeta; Falla;"]
-    Vars --> Cerrar["Cerrar puerta"]
+subgraph P1["Página 1"]
+        inicio(["Inicio"]) --> cerrado[/"cerrado"/]
+        cerrado --> vars["Led verde; Led rojo; servo; Boton; tarjeta; falla;"]
+        vars --> ciclo((" "))
 
-    %% Rama del botón
-    Cerrar --> Boton{"boton"}
-    Boton -- "No" --> Cerrar
-    Boton -- "Si" --> Correcto{"Correcto"}
-    Correcto -- "No" --> Cerrar
-    Correcto -- "Si" --> Abrir1["abrir puerta; Led verde ON;"]
+        %% Rama izquierda: Botón
+        ciclo --> boton{"boton"}
+        boton -- "No" --> ciclo
+        boton -- "Si" --> correcto{"Correcto"}
+        correcto -- "No" --> ciclo
+        correcto -- "Si" --> abrir_btn["abrir puerta; Led verde on;"]
 
-    %% Rama de la tarjeta
-    Cerrar --> Tarjeta{"Tarjeta"}
-    Tarjeta -- "No" --> Cerrar
-    Tarjeta -- "Si" --> Llave{"Es la llave"}
-    Llave -- "Si (a sig. pág.)" --> Abrir2["abrir puerta; encender led verde;"]
-    Llave -- "No" --> Error["Encender led rojo; Falla = Falla + 1;"]
+        %% Rama central: Tarjeta
+        ciclo --> cerrar["cerrar puerta"]
+        cerrar --> tarjeta{"Tarjeta"}
+        tarjeta -- "No" --> ciclo
+        tarjeta -- "Si" --> llave{"Es la llave"}
+        llave -- "Si" --> abrir_rfid["abrir puerta; encender led verde;"]
 
-    %% Control de fallas
-    Error --> Falla3{"Falla = 3"}
-    Falla3 -- "No" --> Cerrar
-    Falla3 -- "Si" --> Delay["Delay 35s"]
-    Delay --> Cerrar
+        %% Rama derecha: Fallas
+        llave -- "No" --> error_led["Encender led rojo; falla = falla + 1;"]
+        error_led --> falla3{"falla = 3"}
+        falla3 -- "No" --> ciclo
+        falla3 -- "Si" --> delay3["Delay 3s"]
+        delay3 --> ciclo
+    end
 
-    %% Conector de regreso desde la página 2
-    C33(("33")) --> Cerrar
+    %% Conexión entre páginas
+    llave -- "a sig. pag" --> llave2
 
-    Llave2 -- "No" --> Hora["hora;"]
-    Hora --> Bitacora["Bitacora"]
+    subgraph P2["Página 2"]
+        llave2{"Es la llave"} -- "No" --> hora_no["hora;"]
+        hora_no --> bitacora["Bitacora"]
 
-    Llave2 -- "Si" --> HoraAbierto["hora; abierto;"]
-    HoraAbierto --- Bitacora
-    HoraAbierto --> Maestra{"Es la maestra"}
+        llave2 -- "Si" --> hora_si["hora; abierto;"]
+        hora_si --- bitacora
+        hora_si --> maestra{"Es la maestra"}
 
-    Maestra -- "No" --> C33(("33"))
-    Maestra -- "Si" --> DarAltaQ{"dar de alta"}
+        maestra -- "No" --> c33(("33"))
+        maestra -- "Si" --> alta_q{"dar de alta"}
+        alta_q -- "No" --> c33
+        alta_q -- "Si" --> alta["Dar de alta"]
+    end
 
-    DarAltaQ -- "No" --> C33
-    DarAltaQ -- "Si" --> DarAlta["Dar de alta"]
+    %% Regreso del conector (33) a Página 1
+    c33 --> ciclo
     E --> F([Fin])
 ```
 
