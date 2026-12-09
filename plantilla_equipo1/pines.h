@@ -1,6 +1,6 @@
 /*
  * Archivo:     pines.h
- * Equipo:      Equipo 1
+ * Equipo:      Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova
  * Descripcion: Pines de NUESTRA placa. Se llenan en la hora 1 con la
  *              informacion de placa.md. Un -1 significa "sin conectar".
  *              El profesor revisa este archivo antes de conectar nada.
