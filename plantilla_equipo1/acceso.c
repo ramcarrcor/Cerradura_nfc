@@ -1,4 +1,8 @@
 /* Archivo: main/main.c */
+/*
+ * Archivo:     acceso.c
+ * Equipo:      Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova
+ */
 /* Descripcion: Mision 10 (version 1.0) en ESP-IDF: barra con for anidados y porcentaje al abrir, alarma de 3x3 destellos rapidos antes del bloqueo, cuenta regresiva 10..1 y clave de pulsos. */
 
 #include <stdio.h>                  /* Permite usar printf() y fflush(stdout) para mostrar texto inmediato en el monitor serie. */
