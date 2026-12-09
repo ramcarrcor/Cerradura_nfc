@@ -62,7 +62,25 @@
 #define MAX_FALLIDOS     3
 #define CAP_BITACORA     10
 #define MAX_UID_LEN      15
-#define NUM_AUTORIZADAS  5
+#define NUM_USUARIOS     5
+
+typedef struct
+{
+    char uid[MAX_UID_LEN];
+    char numero_control[16];
+    char nombre[48];
+    char carrera[36];
+    char fecha_alta[16];
+    int accesos;
+    int es_admin;
+} Usuario;
+
+typedef struct
+{
+    long hora_ms;
+    char uid[MAX_UID_LEN];
+    int resultado;
+} Registro;
 
 /* Prototipos antes de app_main */
 static void configurar_hardware(void);
@@ -82,8 +100,8 @@ static void abrirPuerta(int segundos);
 static void negar_acceso(void);
 static void bloquear(int segundos, int rondasAlarma);
 
-static void registrarIntento(long horas[], int resultados[], int total, long horaMs, int resultado);
-static void mostrarBitacora(long horas[], int resultados[], int total, int exitosos);
+static void registrarIntento(Registro bitacora[], int total, long horaMs, const char uid[], int resultado);
+static void mostrarBitacora(const Registro bitacora[], int total, int exitosos);
 
 static void rc522_write_reg(uint8_t reg, uint8_t val);
 static uint8_t rc522_read_reg(uint8_t reg);
@@ -95,25 +113,31 @@ static int rc522_transceive(const uint8_t *send_data, int send_len,
 static int leerTarjeta(char uid[], int maxLen);
 
 static void aMayusculas(char cad[]);
-static int uidAutorizado(const char uid[], const char lista[][MAX_UID_LEN], int cantidad);
+static int buscarUsuario(const char uid[], Usuario lista[], int cantidad);
 static void procesarTarjeta(const char uid[], long ahoraMs);
 
 /* Estado compartido entre funciones */
 static int fallidos = 0;
 static int anguloAbierto = 90;
-static long horas_bitacora[CAP_BITACORA];
-static int resultados_bitacora[CAP_BITACORA];
+static Registro bitacora[CAP_BITACORA];
 static int total_intentos = 0;
 static int total_exitosos = 0;
 static spi_device_handle_t rc522_spi = NULL;
 
-/* Solo 8804E194 abre el servo; los demas UID se detectan como desconocidos/malos */
-static const char autorizadas[NUM_AUTORIZADAS][MAX_UID_LEN] = {
-    "8804E194",
-    "",
-    "",
-    "",
-    ""
+static Usuario usuarios[NUM_USUARIOS] = {
+    {
+        "8804E194",
+        "25061067",
+        "Kevin Martin de la Rosa",
+        "Ingenieria Electronica",
+        "2026-12-09",
+        0,
+        1
+    },
+    { "", "", "", "", "", 0, 0 },
+    { "", "", "", "", "", 0, 0 },
+    { "", "", "", "", "", 0, 0 },
+    { "", "", "", "", "", 0, 0 }
 };
 
 /*
@@ -484,7 +508,7 @@ static void imprimirHora(long ms)
  */
 static void mostrar_letrero(void)
 {
-    printf("=== CERRADURA NFC v1.4 (RC522) ===\n");
+    printf("=== CERRADURA NFC v1.5 (USUARIOS CON NOMBRE) ===\n");
     fflush(stdout);
     moverMotor(0);
 }
@@ -588,22 +612,24 @@ static void negar_acceso(void)
 
 /*
 - Ficha: registrarIntento
-- Proposito: Guarda hora y resultado (1 exito, 0 fallo) en posicion total % 10.
+- Proposito: Guarda hora, UID y resultado en struct Registro en total % 10.
  */
-static void registrarIntento(long horas[], int resultados[], int total, long horaMs, int resultado)
+static void registrarIntento(Registro regs[], int total, long horaMs, const char uid[], int resultado)
 {
     int idx;
 
     idx = total % CAP_BITACORA;
-    horas[idx] = horaMs;
-    resultados[idx] = resultado;
+    regs[idx].hora_ms = horaMs;
+    strncpy(regs[idx].uid, uid, (size_t)(MAX_UID_LEN - 1));
+    regs[idx].uid[MAX_UID_LEN - 1] = '\0';
+    regs[idx].resultado = resultado;
 }
 
 /*
 - Ficha: mostrarBitacora
-- Proposito: Imprime en orden los ultimos intentos (hasta 10) y total de exitosos.
+- Proposito: Imprime los ultimos 10 registros con hora, UID y resultado.
  */
-static void mostrarBitacora(long horas[], int resultados[], int total, int exitosos)
+static void mostrarBitacora(const Registro regs[], int total, int exitosos)
 {
     int cantidad;
     int inicio_logico;
@@ -620,8 +646,8 @@ static void mostrarBitacora(long horas[], int resultados[], int total, int exito
         {
             idx = (inicio_logico + k) % CAP_BITACORA;
             printf("#%d -> ", inicio_logico + k + 1);
-            imprimirHora(horas[idx]);
-            printf("%s\n", (resultados[idx] == 1) ? "EXITO" : "FALLO");
+            imprimirHora(regs[idx].hora_ms);
+            printf("UID:%s -> %s\n", regs[idx].uid, (regs[idx].resultado == 1) ? "EXITO" : "FALLO");
         }
     }
     printf("Total de intentos exitosos: %d\n", exitosos);
@@ -645,28 +671,29 @@ static void aMayusculas(char cad[])
 }
 
 /*
-- Ficha: uidAutorizado
-- Proposito: Compara uid con la lista de UID autorizados usando strcmp.
+- Ficha: buscarUsuario
+- Proposito: Busca un UID en el arreglo de struct Usuario y devuelve su indice o -1.
  */
-static int uidAutorizado(const char uid[], const char lista[][MAX_UID_LEN], int cantidad)
+static int buscarUsuario(const char uid[], Usuario lista[], int cantidad)
 {
     int i;
 
     for (i = 0; i < cantidad; i++)
     {
-        if (lista[i][0] != '\0' && strcmp(uid, lista[i]) == 0) { return 1; }
+        if (lista[i].uid[0] != '\0' && strcmp(uid, lista[i].uid) == 0) { return i; }
     }
-    return 0;
+    return -1;
 }
 
 /*
 - Ficha: procesarTarjeta
-- Proposito: Normaliza UID, imprime caracteres, valida acceso y registra bitacora.
+- Proposito: Valida usuario por UID, saluda con datos, suma acceso y registra bitacora.
  */
 static void procesarTarjeta(const char uid[], long ahoraMs)
 {
     char uid_limpio[MAX_UID_LEN];
     size_t len;
+    int pos;
 
     strncpy(uid_limpio, uid, (size_t)(MAX_UID_LEN - 1));
     uid_limpio[MAX_UID_LEN - 1] = '\0';
@@ -677,16 +704,26 @@ static void procesarTarjeta(const char uid[], long ahoraMs)
     printf("Tarjeta UID: %s (%u caracteres)\n", uid_limpio, (unsigned int)len);
     fflush(stdout);
 
-    if (len > 0 && uidAutorizado(uid_limpio, autorizadas, NUM_AUTORIZADAS))
+    pos = (len > 0) ? buscarUsuario(uid_limpio, usuarios, NUM_USUARIOS) : -1;
+    if (pos >= 0)
     {
-        registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahoraMs, 1);
+        usuarios[pos].accesos = usuarios[pos].accesos + 1;
+        printf("Bienvenido, %s | Numero de control: %s | Carrera: %s | Alta: %s | Admin: %s | Accesos: %d\n",
+               usuarios[pos].nombre,
+               usuarios[pos].numero_control,
+               usuarios[pos].carrera,
+               usuarios[pos].fecha_alta,
+               (usuarios[pos].es_admin == 1) ? "SI" : "NO",
+               usuarios[pos].accesos);
+        fflush(stdout);
+        registrarIntento(bitacora, total_intentos, ahoraMs, uid_limpio, 1);
         total_intentos = total_intentos + 1;
         total_exitosos = total_exitosos + 1;
         abrirPuerta(3);
     }
     else
     {
-        registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahoraMs, 0);
+        registrarIntento(bitacora, total_intentos, ahoraMs, uid_limpio, 0);
         total_intentos = total_intentos + 1;
         negar_acceso();
     }
@@ -728,20 +765,17 @@ void app_main(void)
             imprimirHora(ahora_ms);
             printf("Pulsos: %d\n", pulsos);
             fflush(stdout);
-            if (pulsos == PULSOS_BITACORA)
-            {
-                mostrarBitacora(horas_bitacora, resultados_bitacora, total_intentos, total_exitosos);
-            }
+            if (pulsos == PULSOS_BITACORA) { mostrarBitacora(bitacora, total_intentos, total_exitosos); }
             else if (pulsos == CLAVE_PULSOS)
             {
-                registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahora_ms, 1);
+                registrarIntento(bitacora, total_intentos, ahora_ms, "BOTON", 1);
                 total_intentos = total_intentos + 1;
                 total_exitosos = total_exitosos + 1;
                 abrirPuerta(3);
             }
             else
             {
-                registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahora_ms, 0);
+                registrarIntento(bitacora, total_intentos, ahora_ms, "BOTON", 0);
                 total_intentos = total_intentos + 1;
                 negar_acceso();
             }
