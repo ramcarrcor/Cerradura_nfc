@@ -9,16 +9,25 @@
 -              el ESP32 sin cambiar una coma.
  */
 #include <stdio.h>
+#include <stdint.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "driver/spi_master.h"
 #include "esp_timer.h"
 
 #define LED_VERDE_GPIO   GPIO_NUM_25
 #define LED_ROJO_GPIO    GPIO_NUM_26
 #define BOTON_GPIO       GPIO_NUM_4
 #define SERVO_GPIO       GPIO_NUM_27
+
+#define RC522_SCK_GPIO   GPIO_NUM_18
+#define RC522_MOSI_GPIO  GPIO_NUM_23
+#define RC522_MISO_GPIO  GPIO_NUM_19
+#define RC522_CS_GPIO    GPIO_NUM_5
+#define RC522_RST_GPIO   GPIO_NUM_22
 
 #define SERVO_TIMER      LEDC_TIMER_0
 #define SERVO_MODE       LEDC_LOW_SPEED_MODE
@@ -27,11 +36,33 @@
 #define SERVO_RES        LEDC_TIMER_14_BIT
 #define SERVO_PERIODO_US 20000
 
+#define REG_COMMAND      0x01
+#define REG_COM_IRQ      0x04
+#define REG_FIFO_DATA    0x09
+#define REG_FIFO_LEVEL   0x0A
+#define REG_BIT_FRAMING  0x0D
+#define REG_MODE         0x11
+#define REG_TX_CONTROL   0x14
+#define REG_TX_ASK       0x15
+#define REG_T_MODE       0x2A
+#define REG_T_PRESCALER  0x2B
+#define REG_T_RELOAD_HI  0x2C
+#define REG_T_RELOAD_LO  0x2D
+
+#define CMD_IDLE         0x00
+#define CMD_TRANSCEIVE   0x0C
+#define CMD_SOFT_RESET   0x0F
+
+#define PICC_REQIDL      0x26
+#define PICC_ANTICOLL    0x93
+
 #define CLAVE_PULSOS     3
 #define PULSOS_BITACORA  5
 #define VENTANA_MS       3000
 #define MAX_FALLIDOS     3
 #define CAP_BITACORA     10
+#define MAX_UID_LEN      15
+#define NUM_AUTORIZADAS  5
 
 /* Prototipos antes de app_main */
 static void configurar_hardware(void);
@@ -54,17 +85,246 @@ static void bloquear(int segundos, int rondasAlarma);
 static void registrarIntento(long horas[], int resultados[], int total, long horaMs, int resultado);
 static void mostrarBitacora(long horas[], int resultados[], int total, int exitosos);
 
-/* Estado compartido del modulo */
+static void rc522_write_reg(uint8_t reg, uint8_t val);
+static uint8_t rc522_read_reg(uint8_t reg);
+static void rc522_set_bits(uint8_t reg, uint8_t mask);
+static void rc522_clear_bits(uint8_t reg, uint8_t mask);
+static void rc522_init(void);
+static int rc522_transceive(const uint8_t *send_data, int send_len,
+                            uint8_t *back_data, int *back_len, uint8_t tx_last_bits);
+static int leerTarjeta(char uid[], int maxLen);
+
+static void aMayusculas(char cad[]);
+static int uidAutorizado(const char uid[], const char lista[][MAX_UID_LEN], int cantidad);
+static void procesarTarjeta(const char uid[], long ahoraMs);
+
+/* Estado compartido entre funciones */
 static int fallidos = 0;
 static int anguloAbierto = 90;
 static long horas_bitacora[CAP_BITACORA];
 static int resultados_bitacora[CAP_BITACORA];
 static int total_intentos = 0;
 static int total_exitosos = 0;
+static spi_device_handle_t rc522_spi = NULL;
+
+/* Solo 8804E194 abre el servo; los demas UID se detectan como desconocidos/malos */
+static const char autorizadas[NUM_AUTORIZADAS][MAX_UID_LEN] = {
+    "8804E194",
+    "",
+    "",
+    "",
+    ""
+};
+
+/*
+- Ficha: rc522_write_reg
+- Proposito: Escribe un byte en un registro del MFRC522 por SPI.
+ */
+static void rc522_write_reg(uint8_t reg, uint8_t val)
+{
+    uint8_t tx[2];
+    spi_transaction_t t;
+
+    tx[0] = (uint8_t)((reg << 1) & 0x7E);
+    tx[1] = val;
+
+    memset(&t, 0, sizeof(t));
+    t.length = 16;
+    t.tx_buffer = tx;
+    spi_device_transmit(rc522_spi, &t);
+}
+
+/*
+- Ficha: rc522_read_reg
+- Proposito: Lee y devuelve el valor de un registro del MFRC522 por SPI.
+ */
+static uint8_t rc522_read_reg(uint8_t reg)
+{
+    uint8_t tx[2];
+    uint8_t rx[2];
+    spi_transaction_t t;
+
+    tx[0] = (uint8_t)(((reg << 1) & 0x7E) | 0x80);
+    tx[1] = 0x00;
+    rx[0] = 0x00;
+    rx[1] = 0x00;
+
+    memset(&t, 0, sizeof(t));
+    t.length = 16;
+    t.tx_buffer = tx;
+    t.rx_buffer = rx;
+    spi_device_transmit(rc522_spi, &t);
+
+    return rx[1];
+}
+
+/*
+- Ficha: rc522_set_bits
+- Proposito: Activa bits en un registro del MFRC522 sin alterar los demas.
+ */
+static void rc522_set_bits(uint8_t reg, uint8_t mask)
+{
+    uint8_t cur = rc522_read_reg(reg);
+    rc522_write_reg(reg, (uint8_t)(cur | mask));
+}
+
+/*
+- Ficha: rc522_clear_bits
+- Proposito: Limpia bits en un registro del MFRC522 sin alterar los demas.
+ */
+static void rc522_clear_bits(uint8_t reg, uint8_t mask)
+{
+    uint8_t cur = rc522_read_reg(reg);
+    rc522_write_reg(reg, (uint8_t)(cur & (~mask)));
+}
+
+/*
+- Ficha: rc522_init
+- Proposito: Inicializa el bus SPI2, reinicia el RC522 y activa su antena RF.
+ */
+static void rc522_init(void)
+{
+    spi_bus_config_t buscfg = {0};
+    spi_device_interface_config_t devcfg = {0};
+
+    gpio_reset_pin(RC522_RST_GPIO);
+    gpio_set_direction(RC522_RST_GPIO, GPIO_MODE_OUTPUT);
+    gpio_set_level(RC522_RST_GPIO, 0);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    gpio_set_level(RC522_RST_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    buscfg.miso_io_num = RC522_MISO_GPIO;
+    buscfg.mosi_io_num = RC522_MOSI_GPIO;
+    buscfg.sclk_io_num = RC522_SCK_GPIO;
+    buscfg.quadwp_io_num = -1;
+    buscfg.quadhd_io_num = -1;
+    buscfg.max_transfer_sz = 32;
+    spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_DISABLED);
+
+    devcfg.clock_speed_hz = 1000000;
+    devcfg.mode = 0;
+    devcfg.spics_io_num = RC522_CS_GPIO;
+    devcfg.queue_size = 1;
+    spi_bus_add_device(SPI2_HOST, &devcfg, &rc522_spi);
+
+    rc522_write_reg(REG_COMMAND, CMD_SOFT_RESET);
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    rc522_write_reg(REG_T_MODE, 0x8D);
+    rc522_write_reg(REG_T_PRESCALER, 0x3E);
+    rc522_write_reg(REG_T_RELOAD_LO, 30);
+    rc522_write_reg(REG_T_RELOAD_HI, 0);
+    rc522_write_reg(REG_TX_ASK, 0x40);
+    rc522_write_reg(REG_MODE, 0x3D);
+
+    rc522_set_bits(REG_TX_CONTROL, 0x03);
+}
+
+/*
+- Ficha: rc522_transceive
+- Proposito: Envia comandos RF al tag y recupera la respuesta del FIFO.
+ */
+static int rc522_transceive(const uint8_t *send_data, int send_len,
+                            uint8_t *back_data, int *back_len, uint8_t tx_last_bits)
+{
+    uint8_t irq;
+    int wait_loops = 25;
+    int n, i;
+
+    rc522_write_reg(REG_COMMAND, CMD_IDLE);
+    rc522_write_reg(REG_COM_IRQ, 0x7F);
+    rc522_set_bits(REG_FIFO_LEVEL, 0x80);
+
+    for (i = 0; i < send_len; i++)
+    {
+        rc522_write_reg(REG_FIFO_DATA, send_data[i]);
+    }
+
+    rc522_write_reg(REG_BIT_FRAMING, tx_last_bits);
+    rc522_write_reg(REG_COMMAND, CMD_TRANSCEIVE);
+    rc522_set_bits(REG_BIT_FRAMING, 0x80);
+
+    do
+    {
+        vTaskDelay(pdMS_TO_TICKS(2));
+        irq = rc522_read_reg(REG_COM_IRQ);
+        wait_loops--;
+    } while (wait_loops > 0 && !(irq & 0x30) && !(irq & 0x01));
+
+    rc522_clear_bits(REG_BIT_FRAMING, 0x80);
+
+    if (wait_loops <= 0 || (irq & 0x01))
+    {
+        return 0;
+    }
+
+    n = (int)rc522_read_reg(REG_FIFO_LEVEL);
+    if (n <= 0 || n > *back_len)
+    {
+        return 0;
+    }
+
+    for (i = 0; i < n; i++)
+    {
+        back_data[i] = rc522_read_reg(REG_FIFO_DATA);
+    }
+    *back_len = n;
+    return 1;
+}
+
+/*
+- Ficha: leerTarjeta
+- Proposito: Detecta un tag en el RC522 y escribe su UID en cadena en uid.
+ */
+static int leerTarjeta(char uid[], int maxLen)
+{
+    uint8_t req[1] = {PICC_REQIDL};
+    uint8_t anticoll[2] = {PICC_ANTICOLL, 0x20};
+    uint8_t buf[16];
+    int len;
+    int i, pos = 0;
+    uint8_t bcc = 0;
+
+    if (maxLen < 3)
+    {
+        return 0;
+    }
+
+    len = sizeof(buf);
+    rc522_write_reg(REG_BIT_FRAMING, 0x07);
+    if (!rc522_transceive(req, 1, buf, &len, 0x07))
+    {
+        return 0;
+    }
+
+    len = sizeof(buf);
+    rc522_write_reg(REG_BIT_FRAMING, 0x00);
+    if (!rc522_transceive(anticoll, 2, buf, &len, 0x00) || len < 5)
+    {
+        return 0;
+    }
+
+    for (i = 0; i < 4; i++)
+    {
+        bcc = (uint8_t)(bcc ^ buf[i]);
+    }
+    if (bcc != buf[4])
+    {
+        return 0;
+    }
+
+    for (i = 0; i < 4 && (pos + 2) < maxLen; i++)
+    {
+        pos += snprintf(&uid[pos], (size_t)(maxLen - pos), "%02X", buf[i]);
+    }
+    uid[pos] = '\0';
+    return 1;
+}
 
 /*
 - Ficha: configurar_hardware
-- Proposito: Configura LEDs (GPIO 25, 26), boton (GPIO 4) y PWM del servo (GPIO 27).
+- Proposito: Configura LEDs, boton, servo PWM LEDC y lector RC522 por SPI.
  */
 static void configurar_hardware(void)
 {
@@ -101,6 +361,8 @@ static void configurar_hardware(void)
     ch_conf.duty = 0;
     ch_conf.hpoint = 0;
     ledc_channel_config(&ch_conf);
+
+    rc522_init();
 }
 
 /*
@@ -218,11 +480,11 @@ static void imprimirHora(long ms)
 
 /*
 - Ficha: mostrar_letrero
-- Proposito: Muestra el encabezado inicial y coloca el servo cerrado en 500 us.
+- Proposito: Muestra el encabezado inicial y coloca el servo cerrado en 0 deg.
  */
 static void mostrar_letrero(void)
 {
-    printf("=== CERRADURA NFC v1.3 ===\n");
+    printf("=== CERRADURA NFC v1.4 (RC522) ===\n");
     fflush(stdout);
     moverMotor(0);
 }
@@ -262,10 +524,7 @@ static void abrirPuerta(int segundos)
     {
         moverMotor(angulo);
         printf("Abriendo (%d deg): ", angulo);
-        for (hash_idx = 0; hash_idx < (angulo / 10); hash_idx++)
-        {
-            printf("#");
-        }
+        for (hash_idx = 0; hash_idx < (angulo / 10); hash_idx++) { printf("#"); }
         printf(" %d%%\n", (angulo * 100) / anguloAbierto);
         fflush(stdout);
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -320,14 +579,11 @@ static void bloquear(int segundos, int rondasAlarma)
 static void negar_acceso(void)
 {
     fallidos = fallidos + 1;
-    printf("Clave incorrecta (%d de %d)\n", fallidos, MAX_FALLIDOS);
+    printf("Acceso denegado / fallo (%d de %d)\n", fallidos, MAX_FALLIDOS);
     fflush(stdout);
     parpadearRojo(1, 500);
 
-    if (fallidos >= MAX_FALLIDOS)
-    {
-        bloquear(10, 3);
-    }
+    if (fallidos >= MAX_FALLIDOS) { bloquear(10, 3); }
 }
 
 /*
@@ -355,15 +611,11 @@ static void mostrarBitacora(long horas[], int resultados[], int total, int exito
     int idx;
 
     printf("\n=== BITACORA (ULTIMOS %d INTENTOS) ===\n", CAP_BITACORA);
-    if (total <= 0)
-    {
-        printf("Sin intentos registrados.\n");
-    }
+    if (total <= 0) { printf("Sin intentos registrados.\n"); }
     else
     {
         cantidad = (total < CAP_BITACORA) ? total : CAP_BITACORA;
         inicio_logico = total - cantidad;
-
         for (k = 0; k < cantidad; k++)
         {
             idx = (inicio_logico + k) % CAP_BITACORA;
@@ -376,42 +628,124 @@ static void mostrarBitacora(long horas[], int resultados[], int total, int exito
     fflush(stdout);
 }
 
+/*
+- Ficha: aMayusculas
+- Proposito: Convierte minusculas ('a'-'z') a mayusculas usando la distancia ASCII.
+ */
+static void aMayusculas(char cad[])
+{
+    int i;
+
+    i = 0;
+    while (cad[i] != '\0')
+    {
+        if (cad[i] >= 'a' && cad[i] <= 'z') { cad[i] = (char)(cad[i] - ('a' - 'A')); }
+        i = i + 1;
+    }
+}
+
+/*
+- Ficha: uidAutorizado
+- Proposito: Compara uid con la lista de UID autorizados usando strcmp.
+ */
+static int uidAutorizado(const char uid[], const char lista[][MAX_UID_LEN], int cantidad)
+{
+    int i;
+
+    for (i = 0; i < cantidad; i++)
+    {
+        if (lista[i][0] != '\0' && strcmp(uid, lista[i]) == 0) { return 1; }
+    }
+    return 0;
+}
+
+/*
+- Ficha: procesarTarjeta
+- Proposito: Normaliza UID, imprime caracteres, valida acceso y registra bitacora.
+ */
+static void procesarTarjeta(const char uid[], long ahoraMs)
+{
+    char uid_limpio[MAX_UID_LEN];
+    size_t len;
+
+    strncpy(uid_limpio, uid, (size_t)(MAX_UID_LEN - 1));
+    uid_limpio[MAX_UID_LEN - 1] = '\0';
+    aMayusculas(uid_limpio);
+    len = strlen(uid_limpio);
+
+    imprimirHora(ahoraMs);
+    printf("Tarjeta UID: %s (%u caracteres)\n", uid_limpio, (unsigned int)len);
+    fflush(stdout);
+
+    if (len > 0 && uidAutorizado(uid_limpio, autorizadas, NUM_AUTORIZADAS))
+    {
+        registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahoraMs, 1);
+        total_intentos = total_intentos + 1;
+        total_exitosos = total_exitosos + 1;
+        abrirPuerta(3);
+    }
+    else
+    {
+        registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahoraMs, 0);
+        total_intentos = total_intentos + 1;
+        negar_acceso();
+    }
+}
+
 void app_main(void)
 {
+    char uid[MAX_UID_LEN];
     int pulsos;
     long ahora_ms;
+    long inicio_ventana;
 
     configurar_hardware();
     mostrar_letrero();
 
     while (1)
     {
-        pulsos = contarPulsos(VENTANA_MS);
         ahora_ms = tiempo_ms();
-        imprimirHora(ahora_ms);
-        printf("Pulsos: %d\n", pulsos);
-        fflush(stdout);
-
-        if (pulsos == PULSOS_BITACORA)
+        if (leerTarjeta(uid, MAX_UID_LEN))
         {
-            mostrarBitacora(horas_bitacora, resultados_bitacora, total_intentos, total_exitosos);
+            procesarTarjeta(uid, ahora_ms);
+            vTaskDelay(pdMS_TO_TICKS(600));
         }
-        else if (pulsos == CLAVE_PULSOS)
+        else if (leer_boton())
         {
-            registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahora_ms, 1);
-            total_intentos = total_intentos + 1;
-            total_exitosos = total_exitosos + 1;
-            abrirPuerta(3);
+            while (leer_boton()) { vTaskDelay(pdMS_TO_TICKS(10)); }
+            pulsos = 1;
+            inicio_ventana = tiempo_ms();
+            while ((tiempo_ms() - inicio_ventana) < VENTANA_MS)
+            {
+                if (leer_boton())
+                {
+                    pulsos = pulsos + 1;
+                    while (leer_boton()) { vTaskDelay(pdMS_TO_TICKS(10)); }
+                }
+                vTaskDelay(pdMS_TO_TICKS(20));
+            }
+            ahora_ms = tiempo_ms();
+            imprimirHora(ahora_ms);
+            printf("Pulsos: %d\n", pulsos);
+            fflush(stdout);
+            if (pulsos == PULSOS_BITACORA)
+            {
+                mostrarBitacora(horas_bitacora, resultados_bitacora, total_intentos, total_exitosos);
+            }
+            else if (pulsos == CLAVE_PULSOS)
+            {
+                registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahora_ms, 1);
+                total_intentos = total_intentos + 1;
+                total_exitosos = total_exitosos + 1;
+                abrirPuerta(3);
+            }
+            else
+            {
+                registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahora_ms, 0);
+                total_intentos = total_intentos + 1;
+                negar_acceso();
+            }
         }
-        else
-        {
-            registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, ahora_ms, 0);
-            total_intentos = total_intentos + 1;
-            negar_acceso();
-        }
-    }
-}
-        if (pulsos == CLAVE_PULSOS) { abrirPuerta(3); }
-        else { negar_acceso(); }
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
