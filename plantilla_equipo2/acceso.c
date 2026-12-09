@@ -30,10 +30,26 @@
 #define CLAVE_PULSOS     3
 #define VENTANA_MS       3000
 #define MAX_FALLIDOS     3
-#define PASO_GRADOS      10
-#define PAUSA_ABRIR_MS   100
-#define PAUSA_CERRAR_MS  180
 
+/* Prototipos de funciones sin parametros */
+static void configurar_hardware(void);
+static int leer_boton(void);
+static long tiempo_ms(void);
+static void servo_pulso(int pulso_us);
+static void esperar_soltar_boton(void);
+static void mostrar_letrero(void);
+static void esperar_primera_pulsacion(void);
+static void contar_pulsos(void);
+static void evaluar_clave(void);
+static void abrir_puerta(void);
+static void negar_acceso(void);
+static void bloquear(void);
+
+static int g_pulsos = 0;
+static int g_fallidos = 0;
+static int g_angulo_abierto = 90;
+
+/* Ficha: configurar_hardware | Inicializa LEDs, boton y PWM del servo. */
 static void configurar_hardware(void)
 {
     gpio_config_t btn_conf = {0};
@@ -71,120 +87,139 @@ static void configurar_hardware(void)
     ledc_channel_config(&ch_conf);
 }
 
+/* Ficha: leer_boton | Lee el boton pull-up (1 presionado, 0 libre). */
 static int leer_boton(void)
 {
     return (gpio_get_level(BOTON_GPIO) == 0) ? 1 : 0;
 }
 
+/* Ficha: tiempo_ms | Devuelve milisegundos transcurridos desde el arranque. */
 static long tiempo_ms(void)
 {
     return (long)(esp_timer_get_time() / 1000LL);
 }
 
+/* Ficha: servo_pulso | Envia ancho de pulso en us al servo por LEDC. */
 static void servo_pulso(int pulso_us)
 {
-    uint32_t max_duty;
-    uint32_t duty;
-
-    max_duty = (1U << 14) - 1U;
-    duty = (uint32_t)(((long)pulso_us * (long)max_duty) / SERVO_PERIODO_US);
+    uint32_t max_duty = (1U << 14) - 1U;
+    uint32_t duty = (uint32_t)(((long)pulso_us * (long)max_duty) / SERVO_PERIODO_US);
     ledc_set_duty(SERVO_MODE, SERVO_CHANNEL, duty);
     ledc_update_duty(SERVO_MODE, SERVO_CHANNEL);
 }
 
+/* Ficha: esperar_soltar_boton | Evita lecturas repetidas mientras se suelta. */
+static void esperar_soltar_boton(void)
+{
+    while (leer_boton()) { vTaskDelay(pdMS_TO_TICKS(10)); }
+}
+
+/* Ficha: mostrar_letrero | Imprime encabezado y cierra el servo. */
+static void mostrar_letrero(void)
+{
+    printf("=== CERRADURA NFC v1.1 ===\n");
+    servo_pulso(500);
+}
+
+/* Ficha: esperar_primera_pulsacion | Espera la primera presion y suelta. */
+static void esperar_primera_pulsacion(void)
+{
+    printf("\nEsperando clave de pulsos...\n");
+    do { vTaskDelay(pdMS_TO_TICKS(20)); } while (!leer_boton());
+    esperar_soltar_boton();
+}
+
+/* Ficha: contar_pulsos | Cuenta pulsaciones dentro de VENTANA_MS. */
+static void contar_pulsos(void)
+{
+    long inicio = tiempo_ms();
+    g_pulsos = 1;
+    while ((tiempo_ms() - inicio) < VENTANA_MS) {
+        if (leer_boton()) {
+            g_pulsos++;
+            esperar_soltar_boton();
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    printf("Pulsos: %d\n", g_pulsos);
+}
+
+/* Ficha: abrir_puerta | Abre y cierra suavemente con LED verde. */
+static void abrir_puerta(void)
+{
+    int ang, k;
+    g_fallidos = 0;
+    gpio_set_level(LED_VERDE_GPIO, 1);
+
+    for (ang = 0; ang <= g_angulo_abierto; ang += 10) {
+        servo_pulso(500 + ang * 2000 / 180);
+        printf("Abriendo (%d deg): ", ang);
+        for (k = 0; k < (ang / 10); k++) { printf("#"); }
+        printf(" %d%%\n", (ang * 100) / g_angulo_abierto);
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    for (ang = g_angulo_abierto; ang >= 0; ang -= 10) {
+        servo_pulso(500 + ang * 2000 / 180);
+        printf("Cerrando (%d deg)\n", ang);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    gpio_set_level(LED_VERDE_GPIO, 0);
+}
+
+/* Ficha: bloquear | Alarma de destellos y cuenta regresiva de 10 a 1. */
+static void bloquear(void)
+{
+    int r, d, c;
+    printf("ALARMA: 3 rondas de 3 destellos rapidos\n");
+    for (r = 0; r < 3; r++) {
+        for (d = 0; d < 3; d++) {
+            gpio_set_level(LED_ROJO_GPIO, 1);
+            vTaskDelay(pdMS_TO_TICKS(70));
+            gpio_set_level(LED_ROJO_GPIO, 0);
+            vTaskDelay(pdMS_TO_TICKS(70));
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    printf("BLOQUEADA: ");
+    for (c = 10; c >= 1; c--) {
+        printf("%d ", c);
+        fflush(stdout);
+        gpio_set_level(LED_ROJO_GPIO, 1);
+        vTaskDelay(pdMS_TO_TICKS(500));
+        gpio_set_level(LED_ROJO_GPIO, 0);
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+    printf("\n");
+    g_fallidos = 0;
+}
+
+/* Ficha: negar_acceso | Suma fallo y activa bloqueo al llegar al limite. */
+static void negar_acceso(void)
+{
+    g_fallidos++;
+    printf("Clave incorrecta (%d de %d)\n", g_fallidos, MAX_FALLIDOS);
+    gpio_set_level(LED_ROJO_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    gpio_set_level(LED_ROJO_GPIO, 0);
+    if (g_fallidos >= MAX_FALLIDOS) { bloquear(); }
+}
+
+/* Ficha: evaluar_clave | Abre si coincide CLAVE_PULSOS o niega acceso. */
+static void evaluar_clave(void)
+{
+    if (g_pulsos == CLAVE_PULSOS) { abrir_puerta(); }
+    else { negar_acceso(); }
+}
+
+/* Ficha: app_main | Indice principal de la cerradura. */
 void app_main(void)
 {
-    int pulsos;
-    int fallidos;
-    int angulo;
-    int i;
-    long inicio;
-    int anguloAbierto;
-
-    fallidos = 0;
-    anguloAbierto = 90;
-
     configurar_hardware();
-    printf("=== CERRADURA NFC v0.9 ===\n");
-    servo_pulso(500);
-
-    while (1)
-    {
-        printf("\nEsperando clave de pulsos...\n");
-        do
-        {
-            vTaskDelay(pdMS_TO_TICKS(20));
-        } while (!leer_boton());
-
-        while (leer_boton())
-        {
-            vTaskDelay(pdMS_TO_TICKS(10));
-        }
-
-        pulsos = 1;
-        inicio = tiempo_ms();
-
-        while ((tiempo_ms() - inicio) < VENTANA_MS)
-        {
-            if (leer_boton())
-            {
-                pulsos = pulsos + 1;
-                while (leer_boton())
-                {
-                    vTaskDelay(pdMS_TO_TICKS(10));
-                }
-            }
-            vTaskDelay(pdMS_TO_TICKS(20));
-        }
-
-        printf("Pulsos: %d\n", pulsos);
-
-        if (pulsos == CLAVE_PULSOS)
-        {
-            fallidos = 0;
-            gpio_set_level(LED_VERDE_GPIO, 1);
-
-            /* Abre de 0 a 90 grados de 10 en 10 */
-            for (angulo = 0; angulo <= anguloAbierto; angulo += PASO_GRADOS)
-            {
-                servo_pulso(500 + angulo * 2000 / 180);
-                vTaskDelay(pdMS_TO_TICKS(PAUSA_ABRIR_MS));
-            }
-
-            vTaskDelay(pdMS_TO_TICKS(3000));
-
-            /* Cierra de 90 a 0 grados mas lento que la apertura */
-            for (angulo = anguloAbierto; angulo >= 0; angulo -= PASO_GRADOS)
-            {
-                servo_pulso(500 + angulo * 2000 / 180);
-                vTaskDelay(pdMS_TO_TICKS(PAUSA_CERRAR_MS));
-            }
-
-            gpio_set_level(LED_VERDE_GPIO, 0);
-        }
-        else
-        {
-            fallidos = fallidos + 1;
-            printf("Clave incorrecta (%d de %d)\n", fallidos, MAX_FALLIDOS);
-            gpio_set_level(LED_ROJO_GPIO, 1);
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            gpio_set_level(LED_ROJO_GPIO, 0);
-
-            if (fallidos >= MAX_FALLIDOS)
-            {
-                printf("BLOQUEADA: ");
-                for (i = 10; i > 0; i--)
-                {
-                    printf("%d ", i);
-                    fflush(stdout);
-                    gpio_set_level(LED_ROJO_GPIO, 1);
-                    vTaskDelay(pdMS_TO_TICKS(500));
-                    gpio_set_level(LED_ROJO_GPIO, 0);
-                    vTaskDelay(pdMS_TO_TICKS(500));
-                }
-                printf("\nDesbloqueada\n");
-                fallidos = 0;
-            }
-        }
+    mostrar_letrero();
+    while (1) {
+        esperar_primera_pulsacion();
+        contar_pulsos();
+        evaluar_clave();
     }
 }
