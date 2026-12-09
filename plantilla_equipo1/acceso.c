@@ -1,4 +1,10 @@
 /* Encabezado: indica de que trata este archivo y su proposito. */
+/*
+ * Archivo:     Acceso.c
+ * Equipo:      Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova
+ * Descripcion: Pines de NUESTRA placa. Se llenan en la hora 1 con la
+ *              informacion de placa.md. Un -1 significa "sin conectar".
+ *              El profesor revisa este archivo antes de conectar nada.
 /* Mision 2 en ESP-IDF: imprime un letrero, parpadea 3 veces el LED verde y deja el LED rojo encendido. */
 
 #include <stdio.h>                  /* Permite usar printf() para mandar texto por el monitor serie (como Serial.print). */
