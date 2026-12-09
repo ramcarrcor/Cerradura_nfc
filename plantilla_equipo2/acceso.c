@@ -14,6 +14,7 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 
+//Definir los puertos del esp32
 #define LED_VERDE_GPIO   GPIO_NUM_25
 #define LED_ROJO_GPIO    GPIO_NUM_26
 #define BOTON_GPIO       GPIO_NUM_4
@@ -31,11 +32,11 @@ static void configurar_hardware(void)
     gpio_config_t btn_conf = {0};
     ledc_timer_config_t timer_conf = {0};
     ledc_channel_config_t ch_conf = {0};
-
+//Declarar el led Verde como salida 
     gpio_reset_pin(LED_VERDE_GPIO);
     gpio_set_direction(LED_VERDE_GPIO, GPIO_MODE_OUTPUT);
     gpio_set_level(LED_VERDE_GPIO, 0);
-
+//Declarar el led Rojo como salida 
     gpio_reset_pin(LED_ROJO_GPIO);
     gpio_set_direction(LED_ROJO_GPIO, GPIO_MODE_OUTPUT);
     gpio_set_level(LED_ROJO_GPIO, 0);
