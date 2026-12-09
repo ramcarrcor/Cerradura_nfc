@@ -48,15 +48,18 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 ![Diagrama de flujo](diagrama_flujo.jpg)
 ```mermaid
 flowchart TD
-    A([Inicio]) --> B[Alimentar ESP-32]
-    B --> C{¿Esta energizado?}
-    C -- No --> B
-    C -- Sí --> D{¿Prendieron los leds?}
-    D -- No --> G{¿Estan bien las conexiones?}
-    G -- Sí -->H[/Resetear ESP-32/]
-    H --> D
- G -- No -->F[/Realizarlas de nuevo/]
-F-->B
+    A([Inicio]) --> B[/Mostrar información inicial y mantener cerrada la cerradura/]
+    B --> C[Hacer parpadeo verde de inicio y mover el motor para abrir]
+    C --> D{¿Funcionaron bien el parpadeo y la apertura?}
+    D -- No --> E[Revisar conexión y funcionamiento]
+    E --> C
+    D -- Sí --> F[/Indicar que la cerradura está abierta/]
+    F --> G[Mover el motor para cerrar y encender indicador rojo]
+    G --> H{¿Quedó cerrada y encendido el indicador rojo?}
+    H -- No --> I[Revisar cierre y señal roja]
+    I --> G
+    H -- Sí --> J[/Indicar que volvió a quedar cerrada y mostrar fin del proceso/]
+    J --> K([Fin])
 
 
 
