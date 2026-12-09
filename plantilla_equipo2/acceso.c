@@ -1,13 +1,3 @@
-/*
-- Archivo:     acceso.c
-- Equipo:      (Kevin Martin De la Rosa Dominguez
-                Fernada Castillo Lopez
-                Enrique Candia Herrera)
-- Fecha:       (2026-12-08)
-- Descripcion: Cerradura inteligente NFC. Este es el UNICO archivo que
--              escribe el equipo; se prueba en Dev-C++ y se carga en
--              el ESP32 sin cambiar una coma.
- */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -64,6 +54,7 @@
 #define MAX_BITACORA     10
 #define MAX_USUARIOS     10
 #define UID_LEN          15
+#define MS_MODO_REGISTRO 10000
 
 struct Usuario {
     char uid[UID_LEN];
@@ -84,7 +75,7 @@ struct Cerradura {
     int fallidos;
     int bloqueos;
     int aperturas;
-    char ultimo_uid_fallido[UID_LEN]; /* Reto opcional */
+    long registroHasta;
 };
 
 /* Prototipos antes de app_main */
@@ -113,13 +104,16 @@ static void imprimirHora(long ms);
 static void aMayusculas(char texto[]);
 
 static int buscarUsuario(struct Usuario lista[], int n, const char uid[]);
+static int agregarUsuario(struct Usuario lista[], int *n, const char uid[], const char nombre[]);
 static void registrarEvento(struct Registro bit[], int *total, const char uid[], int permitido);
-static void registrarFallo(struct Cerradura *c, const char uid[]);
+static void registrarFallo(struct Cerradura *c);
 static void registrarApertura(struct Cerradura *c, struct Usuario *u);
 static void mostrarEstado(struct Cerradura c);
 static void mostrarUsuario(struct Usuario u);
 static void mostrarUsuarios(struct Usuario lista[], int n);
 static void mostrarBitacora(struct Registro bit[], int total, struct Usuario lista[], int n);
+static void procesarTarjeta(struct Usuario lista[], int *n, const char uid[],
+                            struct Cerradura *c, struct Registro bit[], int *total);
 
 static spi_device_handle_t rc522_spi = NULL;
 
@@ -387,7 +381,8 @@ static long tiempoMs(void)
 
 /*
 - Ficha: servoPulso
-- Proposito: Envia un pulso en microsegundos al servomotor mediante LEDC.
+- Proposito: Envia un pulso en microsegundos al servomotor mediante LEDC
+-            aplicando la regla de tres sobre el periodo PWM y resolucion.
  */
 static void servoPulso(int pulso_us)
 {
@@ -398,6 +393,77 @@ static void servoPulso(int pulso_us)
     duty = (uint32_t)(((long)pulso_us * (long)max_duty) / SERVO_PERIODO_US);
     ledc_set_duty(SERVO_MODE, SERVO_CHANNEL, duty);
     ledc_update_duty(SERVO_MODE, SERVO_CHANNEL);
+}
+
+/*
+- Ficha: agregarUsuario
+- Proposito: Agrega un nuevo usuario en lista[*n] e incrementa *n.
+ */
+static int agregarUsuario(struct Usuario lista[], int *n, const char uid[], const char nombre[])
+{
+    if (*n >= MAX_USUARIOS)
+    {
+        return 0;
+    }
+
+    strncpy(lista[*n].uid, uid, (size_t)(UID_LEN - 1));
+    lista[*n].uid[UID_LEN - 1] = '\0';
+    strcpy(lista[*n].numero_control, "INVITADO");
+    strncpy(lista[*n].nombre, nombre, sizeof(lista[*n].nombre) - 1);
+    lista[*n].nombre[sizeof(lista[*n].nombre) - 1] = '\0';
+    strcpy(lista[*n].carrera, "Ingenieria Electronica");
+    lista[*n].accesos = 0;
+    lista[*n].esAdmin = 0;
+    *n = *n + 1;
+    return 1;
+}
+
+/*
+- Ficha: procesarTarjeta
+- Proposito: Gestiona alta en modo registro (10 s), apertura/admin o fallo.
+ */
+static void procesarTarjeta(struct Usuario lista[], int *n, const char uid[],
+                            struct Cerradura *c, struct Registro bit[], int *total)
+{
+    int pos = buscarUsuario(lista, *n, uid);
+    char nombre[40];
+
+    if (pos == -1 && tiempoMs() < c->registroHasta)
+    {
+        sprintf(nombre, "Invitado%d", *n);
+        c->registroHasta = 0;
+        if (agregarUsuario(lista, n, uid, nombre))
+        {
+            printf("Tarjeta %s registrada como %s\n", uid, nombre);
+            fflush(stdout);
+            gpio_set_level(LED_VERDE_GPIO, 1);
+            parpadearRojo(2, 150);
+            gpio_set_level(LED_VERDE_GPIO, 0);
+        }
+        else
+        {
+            printf("Lista llena: no se pudo registrar\n");
+            fflush(stdout);
+        }
+        return;
+    }
+
+    registrarEvento(bit, total, uid, pos != -1);
+    if (pos == -1)
+    {
+        printf("Tarjeta %s no registrada\n", uid);
+        fflush(stdout);
+        registrarFallo(c);
+        return;
+    }
+
+    registrarApertura(c, &lista[pos]);
+    if (lista[pos].esAdmin)
+    {
+        c->registroHasta = tiempoMs() + MS_MODO_REGISTRO;
+        printf("Modo registro: acerque la tarjeta nueva (10 s)\n");
+        fflush(stdout);
+    }
 }
 
 /*
@@ -417,17 +483,14 @@ static void registrarEvento(struct Registro bit[], int *total, const char uid[],
 
 /*
 - Ficha: registrarFallo
-- Proposito: Actualiza fallos y ultimo UID fallido a traves del apuntador *c.
+- Proposito: Suma fallos en *c y bloquea al llegar a MAX_FALLIDOS.
  */
-static void registrarFallo(struct Cerradura *c, const char uid[])
+static void registrarFallo(struct Cerradura *c)
 {
     c->fallidos = c->fallidos + 1;
-    strncpy(c->ultimo_uid_fallido, uid, (size_t)(UID_LEN - 1));
-    c->ultimo_uid_fallido[UID_LEN - 1] = '\0';
-
     printf("Acceso negado (%d de %d)\n", c->fallidos, MAX_FALLIDOS);
     fflush(stdout);
-    parpadearRojo(1, 500);
+    parpadearRojo(1, 1000);
 
     if (c->fallidos >= MAX_FALLIDOS)
     {
@@ -439,7 +502,7 @@ static void registrarFallo(struct Cerradura *c, const char uid[])
 
 /*
 - Ficha: registrarApertura
-- Proposito: Incrementa accesos del usuario (*u) y aperturas de cerradura (*c).
+- Proposito: Suma acceso a *u (si existe) y apertura a *c, luego abre.
  */
 static void registrarApertura(struct Cerradura *c, struct Usuario *u)
 {
@@ -457,12 +520,14 @@ static void registrarApertura(struct Cerradura *c, struct Usuario *u)
 
 /*
 - Ficha: mostrarEstado
-- Proposito: Imprime los contadores actuales y el ultimo UID fallido.
+- Proposito: Imprime aperturas, bloqueos, fallidos seguidos y ventana de registro.
  */
 static void mostrarEstado(struct Cerradura c)
 {
-    printf("Aperturas: %d | Bloqueos: %d | Fallidos seguidos: %d | Ultimo fallo: %s\n",
-           c.aperturas, c.bloqueos, c.fallidos, c.ultimo_uid_fallido);
+    long restante = (tiempoMs() < c.registroHasta) ? ((c.registroHasta - tiempoMs()) / 1000L) : 0L;
+
+    printf("Aperturas: %d | Bloqueos: %d | Fallidos seguidos: %d | Modo registro: %ld s\n",
+           c.aperturas, c.bloqueos, c.fallidos, restante);
     fflush(stdout);
 }
 
@@ -478,7 +543,7 @@ static void mostrarUsuario(struct Usuario u)
 
 /*
 - Ficha: mostrarUsuarios
-- Proposito: Recorre y muestra la lista de usuarios registrados.
+- Proposito: Recorre y muestra los usuarios registrados.
  */
 static void mostrarUsuarios(struct Usuario lista[], int n)
 {
@@ -494,7 +559,7 @@ static void mostrarUsuarios(struct Usuario lista[], int n)
 
 /*
 - Ficha: mostrarBitacora
-- Proposito: Imprime los ultimos 10 registros con nombre si el usuario existe.
+- Proposito: Imprime los ultimos eventos con nombre si el usuario existe.
  */
 static void mostrarBitacora(struct Registro bit[], int total, struct Usuario lista[], int n)
 {
@@ -532,7 +597,7 @@ static int buscarUsuario(struct Usuario lista[], int n, const char uid[])
 
 /*
 - Ficha: aMayusculas
-- Proposito: Convierte letras minusculas a mayusculas en texto[].
+- Proposito: Convierte minusculas a mayusculas en texto[].
  */
 static void aMayusculas(char texto[])
 {
@@ -549,12 +614,12 @@ static void aMayusculas(char texto[])
 
 /*
 - Ficha: mostrarBanner
-- Proposito: Muestra el encabezado inicial de la cerradura v1.7.
+- Proposito: Muestra el encabezado inicial de la cerradura v1.9.
  */
 static void mostrarBanner(void)
 {
     printf("==============================\n");
-    printf("   CERRADURA NFC  v1.7\n");
+    printf("   CERRADURA NFC  v1.9\n");
     printf("==============================\n");
     fflush(stdout);
 }
@@ -585,7 +650,8 @@ static int contarPulsos(int ventanaMs)
 
 /*
 - Ficha: pulsoDesdeAngulo
-- Proposito: Traduce grados (0 a 180) a microsegundos (500 a 2500).
+- Proposito: Traduce grados (0 a 180) a microsegundos (500 a 2500)
+-            mediante regla de tres lineal.
  */
 static int pulsoDesdeAngulo(int angulo)
 {
@@ -681,7 +747,7 @@ static void imprimirHora(long ms)
 
 void app_main(void)
 {
-    int pulsos, pos;
+    int pulsos;
     char uid[UID_LEN];
     struct Usuario usuarios[MAX_USUARIOS] = {
         {"8804E194", "25061067", "Kevin Martin de la Rosa", "Ingenieria Electronica", 0, 1},
@@ -690,14 +756,14 @@ void app_main(void)
     int nUsuarios = 2;
     struct Registro bitacora[MAX_BITACORA];
     int total = 0;
-    struct Cerradura cerradura = {0, 0, 0, "NINGUNO"};
+    struct Cerradura cerradura = {0, 0, 0, 0};
 
     configurar_hardware();
     mostrarBanner();
     mostrarUsuarios(usuarios, nUsuarios);
-    printf("La cerradura vive en la direccion %p\n", (void *)&cerradura);
-    fflush(stdout);
     moverMotor(0);
+    printf("Acerque una tarjeta o use la clave de pulsos\n");
+    fflush(stdout);
 
     while (1)
     {
@@ -705,17 +771,7 @@ void app_main(void)
         {
             aMayusculas(uid);
             imprimirHora(tiempoMs());
-            pos = buscarUsuario(usuarios, nUsuarios, uid);
-            registrarEvento(bitacora, &total, uid, pos != -1);
-            if (pos != -1)
-            {
-                registrarApertura(&cerradura, &usuarios[pos]);
-            }
-            else
-            {
-                printf("Tarjeta %s no registrada\n", uid);
-                registrarFallo(&cerradura, uid);
-            }
+            procesarTarjeta(usuarios, &nUsuarios, uid, &cerradura, bitacora, &total);
             vTaskDelay(pdMS_TO_TICKS(600));
         }
         else if (leerBoton())
@@ -739,7 +795,7 @@ void app_main(void)
                 }
                 else
                 {
-                    registrarFallo(&cerradura, "PULSOS");
+                    registrarFallo(&cerradura);
                 }
             }
         }
