@@ -1,9 +1,5 @@
 /* Archivo: main/main.c */
-/*
- * Archivo:     acceso.c
- * Equipo:      Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova
- */
-/* Descripcion: Mision 9 en ESP-IDF: barrido suave del servo con for (0->90 y 90->0, cierre mas lento), cuenta regresiva 10..1 con parpadeo rojo y clave de pulsos. */
+/* Descripcion: Mision 10 (version 1.0) en ESP-IDF: barra con for anidados y porcentaje al abrir, alarma de 3x3 destellos rapidos antes del bloqueo, cuenta regresiva 10..1 y clave de pulsos. */
 
 #include <stdio.h>                  /* Permite usar printf() y fflush(stdout) para mostrar texto inmediato en el monitor serie. */
 #include "driver/gpio.h"            /* Controla los pines digitales (GPIO) para LEDs y boton. */
@@ -12,18 +8,22 @@
 #include "freertos/FreeRTOS.h"      /* Definiciones base del sistema en tiempo real FreeRTOS. */
 #include "freertos/task.h"          /* Permite usar vTaskDelay() y pdMS_TO_TICKS() para pausas en ms. */
 
-#define PIN_LED_VERDE GPIO_NUM_26   /* Pin GPIO del LED verde (indica puerta ABIERTA). */
-#define PIN_LED_ROJO  GPIO_NUM_27   /* Pin GPIO del LED rojo (indica puerta CERRADA / fallo / bloqueo). */
-#define PIN_SERVO     GPIO_NUM_13   /* Pin GPIO de senal PWM para el servomotor. */
-#define PIN_BOTON     GPIO_NUM_4   /* Pin GPIO del boton (activo en nivel alto: 1 = presionado, 0 = suelto). */
+#define PIN_LED_VERDE GPIO_NUM_25   /* Pin GPIO del LED verde (indica puerta ABIERTA). */
+#define PIN_LED_ROJO  GPIO_NUM_32   /* Pin GPIO del LED rojo (indica puerta CERRADA / fallo / alarma / bloqueo). */
+#define PIN_SERVO     GPIO_NUM_18   /* Pin GPIO de senal PWM para el servomotor. */
+#define PIN_BOTON     GPIO_NUM_27   /* Pin GPIO del boton (activo en nivel alto: 1 = presionado, 0 = suelto). */
 
 #define CLAVE_PULSOS       3        /* Cantidad de pulsaciones requeridas para abrir la cerradura. */
 #define VENTANA_CLAVE_MS   3000L    /* Duracion en ms de la ventana para completar la clave (3 segundos). */
 #define SEGUNDOS_BLOQUEO   10       /* Segundos de bloqueo tras 3 fallos seguidos (cuenta regresiva de 10 a 1). */
 
-#define PASO_GRADOS        10       /* Incremento/decremento escalonado del servo en cada paso del for (10 grados). */
-#define PAUSA_ABRIR_MS     40       /* Pausa por paso al abrir (0 -> 90 deg): mas rapida. */
-#define PAUSA_CERRAR_MS    90       /* Reto opcional: pausa por paso al cerrar (90 -> 0 deg), mayor para cierre mas lento. */
+#define PASO_GRADOS        10       /* Incremento/decremento escalonado del servo en cada paso (10 grados). */
+#define PAUSA_ABRIR_MS     40       /* Pausa por paso al abrir (0 -> 90 deg). */
+#define PAUSA_CERRAR_MS    90       /* Pausa por paso al cerrar (90 -> 0 deg), mas lenta que al abrir. */
+
+#define RONDAS_ALARMA      3        /* Numero de rondas de la alarma previa al bloqueo (3 rondas). */
+#define DESTELLOS_RONDA    3        /* Numero de destellos rapidos por ronda de alarma (3 destellos). */
+#define PAUSA_ALARMA_MS    80       /* Duracion en ms de cada encendido/apagado del destello rapido de alarma. */
 
 static void esperar_ms(int ms)      /* Pausa la ejecucion durante "ms" milisegundos. */
 {
@@ -97,7 +97,7 @@ static void iniciar_servo(void)     /* Configura el temporizador y canal PWM a 5
     fflush(stdout);                 /* Imprime de inmediato en monitor serie. */
 }                                   /* Fin de iniciar_servo. */
 
-static int grados_a_us(int angulo)  /* Convierte grados (0 a 180) a microsegundos (500 a 2500 us) usando la formula de la hora 4. */
+static int grados_a_us(int angulo)  /* Convierte grados (0 a 180) a pulso en microsegundos (500 a 2500 us). */
 {
     return 500 + angulo * 2000 / 180; /* Multiplica antes de dividir para evitar truncar a 0 en division entera. */
 }                                   /* Fin de grados_a_us. */
@@ -110,31 +110,43 @@ static void aplicar_pulso_servo(int angulo) /* Envia al canal PWM el pulso corre
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0); /* Aplica la senal en el pin del servo. */
 }                                   /* Fin de aplicar_pulso_servo. */
 
-static void barrido_abrir_suave(void) /* Paso 1: mueve el servo de 0 a 90 grados de 10 en 10 con pausa corta. */
+static void barrido_abrir_suave_con_barra(void) /* Paso 1 + reto opcional: mueve de 0 a 90 deg e imprime barra con # y porcentaje. */
 {
-    int angulo = 0;                 /* Contador de angulo para el barrido de apertura (declarado al inicio del bloque). */
-    printf("[SERVO] Barrido de apertura suave (0 -> 90 deg, paso %d deg, pausa %d ms)...\n", PASO_GRADOS, PAUSA_ABRIR_MS); /* Avisa inicio de apertura suave. */
-    fflush(stdout);                 /* Muestra el aviso de inmediato. */
+    int angulo = 0;                 /* Angulo actual en el ciclo externo (declarado al inicio del bloque). */
+    int bloques = 0;                /* Cantidad de '#' a dibujar para el angulo actual (angulo / 10). */
+    int b = 0;                      /* Contador del ciclo interno que imprime cada '#'. */
+    int porcentaje = 0;             /* Porcentaje de apertura alcanzado (0% en 0 deg hasta 100% en 90 deg). */
 
-    for (angulo = 0; angulo <= 90; angulo += PASO_GRADOS) { /* Avanza de 0 a 90 grados sumando PASO_GRADOS (10). */
+    printf("[SERVO] Apertura suave con barra de progreso (0 -> 90 deg):\n"); /* Encabezado de la barra al abrir. */
+    fflush(stdout);                 /* Muestra el encabezado de inmediato. */
+
+    for (angulo = 0; angulo <= 90; angulo += PASO_GRADOS) { /* Ciclo externo: recorre angulos de 0 a 90 de 10 en 10. */
         aplicar_pulso_servo(angulo); /* Mueve el servo al angulo actual. */
-        printf("  -> Angulo: %d deg (%d us)\n", angulo, grados_a_us(angulo)); /* Imprime cada paso del barrido. */
-        fflush(stdout);             /* Fuerza a que cada paso aparezca de inmediato en pantalla. */
-        esperar_ms(PAUSA_ABRIR_MS); /* Pausa corta entre cada paso para que el movimiento sea escalonado y visible. */
-    }                               /* Fin del for de apertura. */
-}                                   /* Fin de barrido_abrir_suave. */
+        bloques = angulo / 10;      /* Calcula cuantos '#' corresponden al angulo actual (0 a 9). */
+        porcentaje = angulo * 100 / 90; /* Calcula porcentaje de apertura (multiplica antes de dividir). */
 
-static void barrido_cerrar_suave(void) /* Paso 2 + reto opcional: mueve de 90 a 0 grados de 10 en 10 mas lento que al abrir. */
+        printf("  %2d deg: ", angulo); /* Imprime el angulo antes de los caracteres '#'. */
+        for (b = 0; b < bloques; b++) { /* Ciclo interno: da "bloques" vueltas por cada vuelta del ciclo externo. */
+            printf("#");            /* Imprime un bloque '#' por cada 10 grados. */
+        }                           /* Fin del ciclo interno de '#'. */
+        printf(" %3d%%\n", porcentaje); /* Reto opcional: imprime el porcentaje al final de la barra. */
+        fflush(stdout);             /* Fuerza a que la barra crezca al instante en el monitor serie. */
+
+        esperar_ms(PAUSA_ABRIR_MS); /* Pausa corta entre pasos para movimiento escalonado visible. */
+    }                               /* Fin del ciclo externo de apertura. */
+}                                   /* Fin de barrido_abrir_suave_con_barra. */
+
+static void barrido_cerrar_suave(void) /* Mueve el servo de 90 a 0 grados de 10 en 10 con cierre mas lento. */
 {
-    int angulo = 90;                /* Contador de angulo para el barrido de cierre (declarado al inicio del bloque). */
-    printf("[SERVO] Barrido de cierre suave mas lento (90 -> 0 deg, paso %d deg, pausa %d ms)...\n", PASO_GRADOS, PAUSA_CERRAR_MS); /* Avisa cierre suave mas lento. */
-    fflush(stdout);                 /* Muestra el aviso de inmediato. */
+    int angulo = 90;                /* Angulo inicial del cierre suave (declarado al inicio del bloque). */
+    printf("[SERVO] Cierre suave (90 -> 0 deg, pausa %d ms por paso)...\n", PAUSA_CERRAR_MS); /* Avisa cierre suave. */
+    fflush(stdout);                 /* Imprime el aviso de inmediato. */
 
-    for (angulo = 90; angulo >= 0; angulo -= PASO_GRADOS) { /* Retrocede de 90 a 0 grados restando PASO_GRADOS (10). */
+    for (angulo = 90; angulo >= 0; angulo -= PASO_GRADOS) { /* Retrocede de 90 a 0 grados restando 10. */
         aplicar_pulso_servo(angulo); /* Mueve el servo al angulo actual. */
-        printf("  -> Angulo: %d deg (%d us)\n", angulo, grados_a_us(angulo)); /* Imprime cada paso del cierre. */
-        fflush(stdout);             /* Fuerza a que cada paso aparezca de inmediato en pantalla. */
-        esperar_ms(PAUSA_CERRAR_MS); /* Pausa mayor que al abrir para hacer el cierre mas lento. */
+        printf("  -> Angulo: %2d deg (%d us)\n", angulo, grados_a_us(angulo)); /* Muestra avance del cierre. */
+        fflush(stdout);             /* Imprime cada paso de inmediato. */
+        esperar_ms(PAUSA_CERRAR_MS); /* Pausa mayor para que el cierre sea mas lento que la apertura. */
     }                               /* Fin del for de cierre. */
 }                                   /* Fin de barrido_cerrar_suave. */
 
@@ -165,23 +177,23 @@ static void parpadear_rojo_dos_veces(void) /* Parpadea dos veces el LED rojo al 
     esperar_ms(250);                /* Espera 250 ms apagado. */
 }                                   /* Fin de parpadear_rojo_dos_veces. */
 
-static void poner_abierta_suave(void) /* Abre con 1 parpadeo verde, barrido suave a 90 deg y deja LED verde encendido ('A'). */
+static void poner_abierta_suave(void) /* Abre con 1 parpadeo verde, barra de progreso suave a 90 deg y deja LED verde ON ('A'). */
 {
     char estado = 'A';              /* Estado de cerradura abierta ('A'). */
-    printf("[ACCION] Abriendo cerradura de forma suave...\n"); /* Informa apertura suave. */
+    printf("[ACCION] Abriendo cerradura (v1.0)...\n"); /* Informa apertura. */
     fflush(stdout);                 /* Imprime de inmediato. */
     gpio_set_level(PIN_LED_ROJO, 0);  /* Apaga el LED rojo. */
     parpadear_verde_una_vez();      /* Parpadea el LED verde 1 vez. */
-    barrido_abrir_suave();          /* Barrido suave de 0 a 90 grados. */
+    barrido_abrir_suave_con_barra(); /* Barrido suave de 0 a 90 grados con barra y porcentaje. */
     gpio_set_level(PIN_LED_VERDE, 1); /* Deja el LED verde encendido fijo indicando abierta. */
     printf("[ESTADO] Cerradura en '%c' (ABIERTA) - 90 grados, LED VERDE encendido.\n\n", estado); /* Muestra estado abierto. */
     fflush(stdout);                 /* Imprime el estado de inmediato. */
 }                                   /* Fin de poner_abierta_suave. */
 
-static void poner_cerrada_suave(void) /* Cierra con 2 parpadeos rojos, barrido suave lento a 0 deg y deja LED rojo encendido ('C'). */
+static void poner_cerrada_suave(void) /* Cierra con 2 parpadeos rojos, barrido suave a 0 deg y deja LED rojo ON ('C'). */
 {
     char estado = 'C';              /* Estado de cerradura cerrada ('C'). */
-    printf("[ACCION] Cerrando cerradura de forma suave...\n"); /* Informa cierre suave. */
+    printf("[ACCION] Cerrando cerradura (v1.0)...\n"); /* Informa cierre. */
     fflush(stdout);                 /* Imprime de inmediato. */
     gpio_set_level(PIN_LED_VERDE, 0); /* Apaga el LED verde. */
     parpadear_rojo_dos_veces();     /* Parpadea el LED rojo 2 veces. */
@@ -191,39 +203,67 @@ static void poner_cerrada_suave(void) /* Cierra con 2 parpadeos rojos, barrido s
     fflush(stdout);                 /* Imprime el estado de inmediato. */
 }                                   /* Fin de poner_cerrada_suave. */
 
-static void ejecutar_bloqueo_con_cuenta_regresiva(void) /* Paso 3: cuenta regresiva de 10 a 1 parpadeando el LED rojo cada segundo. */
+static void ejecutar_alarma_y_bloqueo(void) /* Paso 2 y 3: 3 rondas de 3 destellos rapidos y luego cuenta regresiva 10..1. */
 {
-    int seg = 0;                    /* Contador de segundos para la cuenta regresiva (declarado al inicio del bloque). */
-    printf("[BLOQUEO] 3 fallos seguidos! Bloqueo activado con cuenta regresiva:\n"); /* Avisa inicio del bloqueo. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-    gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado durante el bloqueo. */
+    int ronda = 0;                  /* Contador del ciclo externo de rondas de alarma (declarado al inicio del bloque). */
+    int destello = 0;               /* Contador del ciclo interno de destellos rapidos por ronda. */
+    int seg = 0;                    /* Contador de segundos para la cuenta regresiva de 10 a 1. */
+
+    gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
     aplicar_pulso_servo(0);         /* Mantiene el servo en 0 grados (cerrada). */
 
-    for (seg = SEGUNDOS_BLOQUEO; seg >= 1; seg--) { /* Cuenta regresiva de 10 hasta 1. */
-        gpio_set_level(PIN_LED_ROJO, 1); /* Enciende el LED rojo durante la primera mitad del segundo. */
-        printf("[BLOQUEO] Restan %2d s...\n", seg); /* Imprime el numero actual de la cuenta regresiva. */
-        fflush(stdout);             /* Fuerza a que el numero aparezca de inmediato en pantalla. */
-        esperar_ms(500);            /* Mantiene el LED rojo encendido 500 ms. */
+    /* --- Paso 2: Alarma de 3 rondas de 3 destellos rapidos antes de la cuenta regresiva --- */
+    printf("[ALARMA] 3 fallos seguidos! Activando alarma (%d rondas x %d destellos rapidos)...\n", RONDAS_ALARMA, DESTELLOS_RONDA); /* Avisa alarma. */
+    fflush(stdout);                 /* Imprime de inmediato. */
 
-        gpio_set_level(PIN_LED_ROJO, 0); /* Apaga el LED rojo durante la segunda mitad del segundo para parpadear. */
-        esperar_ms(500);            /* Pausa 500 ms completando 1 segundo por cada numero de la cuenta regresiva. */
+    for (ronda = 1; ronda <= RONDAS_ALARMA; ronda++) { /* Ciclo externo: 3 rondas de alarma. */
+        printf("  [ALARMA] Ronda %d/%d: ", ronda, RONDAS_ALARMA); /* Inicia linea de la ronda actual. */
+        fflush(stdout);             /* Muestra la ronda al instante. */
+
+        for (destello = 1; destello <= DESTELLOS_RONDA; destello++) { /* Ciclo interno: 3 destellos rapidos por ronda. */
+            gpio_set_level(PIN_LED_ROJO, 1); /* Enciende el LED rojo para el destello rapido. */
+            printf("!");            /* Marca visual rapida en el monitor serie. */
+            fflush(stdout);         /* Imprime el destello de inmediato. */
+            esperar_ms(PAUSA_ALARMA_MS); /* Pausa corta de destello rapido. */
+
+            gpio_set_level(PIN_LED_ROJO, 0); /* Apaga el LED rojo entre destellos rapidos. */
+            esperar_ms(PAUSA_ALARMA_MS); /* Pausa corta antes del siguiente destello. */
+        }                           /* Fin del ciclo interno de destellos. */
+
+        printf("\n");               /* Salto de linea al terminar la ronda. */
+        fflush(stdout);             /* Muestra el salto de linea de inmediato. */
+        esperar_ms(300);            /* Pausa entre rondas para distinguir cada ronda de 3 destellos. */
+    }                               /* Fin del ciclo externo de rondas. */
+
+    /* --- Paso 3: Cuenta regresiva de 10 a 1 durante el bloqueo --- */
+    printf("[BLOQUEO] Iniciando cuenta regresiva de bloqueo (%d a 1):\n", SEGUNDOS_BLOQUEO); /* Avisa cuenta regresiva. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    for (seg = SEGUNDOS_BLOQUEO; seg >= 1; seg--) { /* Cuenta regresiva de 10 hasta 1. */
+        gpio_set_level(PIN_LED_ROJO, 1); /* Enciende el LED rojo durante el segundo. */
+        printf("[BLOQUEO] Restan %2d s...\n", seg); /* Imprime el segundo restante. */
+        fflush(stdout);             /* Fuerza a que aparezca de inmediato en pantalla. */
+        esperar_ms(500);            /* Mantiene encendido 500 ms. */
+
+        gpio_set_level(PIN_LED_ROJO, 0); /* Apaga el LED rojo para parpadear cada segundo. */
+        esperar_ms(500);            /* Pausa 500 ms completando 1 segundo por numero. */
     }                               /* Fin del for de cuenta regresiva. */
 
-    gpio_set_level(PIN_LED_ROJO, 1); /* Deja el LED rojo encendido al terminar el bloqueo. */
-    printf("[BLOQUEO] Cuenta regresiva terminada. Cerradura desbloqueada.\n\n"); /* Informa fin del bloqueo. */
+    gpio_set_level(PIN_LED_ROJO, 1); /* Deja el LED rojo encendido al finalizar el bloqueo. */
+    printf("[BLOQUEO] Bloqueo finalizado. Cerradura lista nuevamente.\n\n"); /* Informa fin del bloqueo. */
     fflush(stdout);                 /* Imprime de inmediato. */
-}                                   /* Fin de ejecutar_bloqueo_con_cuenta_regresiva. */
+}                                   /* Fin de ejecutar_alarma_y_bloqueo. */
 
 void app_main(void)                 /* Funcion principal donde arranca el programa en ESP-IDF. */
 {
     /* --- Declaracion de variables al inicio de app_main (regla C89) --- */
     int pulsos = 0;                 /* Contador de pulsaciones detectadas en la ventana de tiempo. */
-    int fallos_seguidos = 0;        /* Contador de fallos consecutivos (al llegar a 3 activa el bloqueo). */
+    int fallos_seguidos = 0;        /* Contador de fallos consecutivos (al llegar a 3 dispara alarma y bloqueo). */
     long inicio = 0;                /* Instante en ms en que inicia la ventana de conteo de pulsos. */
     int boton_actual = 0;           /* Estado actual del boton (1 = presionado, 0 = suelto). */
-    int boton_anterior = 0;         /* Estado anterior del boton para detectar nuevas pulsaciones. */
+    int boton_anterior = 0;         /* Estado anterior del boton para detectar flancos de subida. */
 
-    printf("=== CERRADURA NFC: MISION 9 (MOVIMIENTO SUAVE) ===\n"); /* Letrero inicial al encender. */
+    printf("=== CERRADURA NFC v1.0 - MISION 10 (BARRA Y ALARMA) ===\n"); /* Letrero de version 1.0 al encender. */
     fflush(stdout);                 /* Muestra el letrero de inmediato. */
 
     iniciar_leds();                 /* Configura LED verde y LED rojo. */
@@ -234,10 +274,10 @@ void app_main(void)                 /* Funcion principal donde arranca el progra
     aplicar_pulso_servo(0);         /* Asegura posicion inicial en 0 grados. */
 
     while (1) {                     /* Bucle infinito: la cerradura permanece siempre activa. */
-        pulsos = 0;                 /* Reinicia el contador de pulsaciones para el intento. */
+        pulsos = 0;                 /* Reinicia el contador de pulsaciones para el nuevo intento. */
         boton_anterior = 0;         /* Reinicia el estado previo del boton. */
 
-        printf("[ESPERA] Presiona el boton para iniciar la clave de %d pulsaciones...\n", CLAVE_PULSOS); /* Indica como iniciar el intento. */
+        printf("[ESPERA] Presiona el boton para iniciar la clave de %d pulsaciones...\n", CLAVE_PULSOS); /* Indica como iniciar. */
         fflush(stdout);             /* Muestra el mensaje de inmediato. */
 
         do {                        /* Espera hasta que el boton sea presionado (nivel 1). */
@@ -275,13 +315,13 @@ void app_main(void)                 /* Funcion principal donde arranca el progra
         printf("[RESUMEN] Pulsaciones recibidas: %d (clave: %d).\n", pulsos, CLAVE_PULSOS); /* Muestra resumen del intento. */
         fflush(stdout);             /* Muestra el resumen de inmediato. */
 
-        if (pulsos == CLAVE_PULSOS) { /* Si la cantidad de pulsos coincide con la clave (3): */
+        if (pulsos == CLAVE_PULSOS) { /* Si el numero de pulsos coincide con la clave (3): */
             fallos_seguidos = 0;    /* Un acierto reinicia el contador de fallos consecutivos a 0. */
             printf("[ACCESO] Clave correcta! Fallos seguidos reiniciados a 0.\n"); /* Confirma clave correcta. */
             fflush(stdout);         /* Imprime de inmediato. */
-            poner_abierta_suave();  /* Parpadea verde 1 vez, barre suavemente de 0 a 90 deg y deja verde ON. */
+            poner_abierta_suave();  /* Parpadea verde 1 vez, dibuja barra con # y porcentaje a 90 deg y deja verde ON. */
             esperar_ms(3000);       /* Mantiene la puerta abierta 3 segundos. */
-            poner_cerrada_suave();  /* Parpadea rojo 2 veces, barre suavemente mas lento de 90 a 0 deg y deja rojo ON. */
+            poner_cerrada_suave();  /* Parpadea rojo 2 veces, cierra suavemente a 0 deg y deja rojo ON. */
         } else {                    /* Si no coincide con la clave: */
             fallos_seguidos++;      /* Suma 1 fallo consecutivo. */
             printf("[DENEGADO] Clave incorrecta (%d pulsos). Fallos seguidos: %d/3.\n\n", pulsos, fallos_seguidos); /* Informa fallo. */
@@ -290,9 +330,9 @@ void app_main(void)                 /* Funcion principal donde arranca el progra
             gpio_set_level(PIN_LED_ROJO, 1);  /* Mantiene LED rojo encendido. */
             aplicar_pulso_servo(0); /* Mantiene el servo en 0 grados. */
 
-            if (fallos_seguidos >= 3) { /* Al tercer fallo seguido, ejecuta el bloqueo con cuenta regresiva de 10 a 1: */
-                ejecutar_bloqueo_con_cuenta_regresiva(); /* Muestra 10..1 con fflush(stdout) y parpadea el rojo. */
-                fallos_seguidos = 0; /* Reinicia el contador de fallos tras cumplir el bloqueo. */
+            if (fallos_seguidos >= 3) { /* Al tercer fallo seguido, dispara la alarma de 3x3 y la cuenta regresiva: */
+                ejecutar_alarma_y_bloqueo(); /* Ejecuta alarma de 3 rondas de 3 destellos rapidos y cuenta regresiva 10..1. */
+                fallos_seguidos = 0; /* Reinicia el contador de fallos tras completar el bloqueo. */
             }                       /* Fin del bloque de 3 fallos. */
         }                           /* Fin del if / else de clave. */
     }                               /* Fin de while (1). */
