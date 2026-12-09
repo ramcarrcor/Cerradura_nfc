@@ -48,15 +48,15 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 ![Diagrama de flujo](diagrama_flujo.jpg)
 ```mermaid
 flowchart TD
-    A([Inicio]) --> B[/Mostrar información inicial y mantener cerrada la cerradura/]
-    B --> C[Hacer parpadeo verde de inicio y mover el motor para abrir]
-    C --> D{¿Funcionaron bien el parpadeo y la apertura?}
+   A([Inicio]) --> B[/Mostrar información inicial y mantener cerrada la cerradura/]
+    B --> C[Hacer parpadeo verde y mover el motor para abrir]
+    C --> D{¿Se completaron bien el parpadeo y la apertura?}
     D -- No --> E[Revisar conexión y funcionamiento]
     E --> C
     D -- Sí --> F[/Indicar que la cerradura está abierta/]
     F --> G[Mover el motor para cerrar y encender indicador rojo]
     G --> H{¿Quedó cerrada y encendido el indicador rojo?}
-    H -- No --> I[Revisar cierre y señal roja]
+    H -- No --> I[Revisar cierre e indicador rojo]
     I --> G
     H -- Sí --> J[/Indicar que volvió a quedar cerrada y mostrar fin del proceso/]
     J --> K([Fin])
@@ -64,7 +64,7 @@ flowchart TD
 
 
 
-      D -- Sí --> E([Fin])
+    
     
 
 ```
