@@ -1,9 +1,3 @@
-/*
- * Archivo:      acceso.c
- * Equipo:       (Manuel Alejandro Ibarra Flores - David Alejandro Gomez Perez)
- * Fecha:        (2026-12-08)
- * Descripcion:  Parpadea 3 veces el LED verde y deja encendido el LED rojo al final.
- */
 
 #include <stdio.h>
 #include <math.h>
@@ -11,6 +5,7 @@
 static int led_Verde = 25;
 static int led_Rojo  = 26;
 static int pin_Servo = 18;
+static int pin_Boton = 4;
 
 #define US_MIN 500        /* 0 grados   */
 #define US_MAX 2500       /* 180 grados */
@@ -34,6 +29,11 @@ static int pin_Servo = 18;
         gpio_reset_pin(pin_Servo);
         gpio_set_direction(pin_Servo, GPIO_MODE_OUTPUT);
         gpio_set_level(pin_Servo, 0);
+
+        /* Boton: entrada con pull-up interno (presionado = 0) */
+        gpio_reset_pin(pin_Boton);
+        gpio_set_direction(pin_Boton, GPIO_MODE_INPUT);
+        gpio_set_pull_mode(pin_Boton, GPIO_PULLUP_ONLY);
     }
 
     static void prender(int pin) { gpio_set_level(pin, 1); }
@@ -63,16 +63,68 @@ static int pin_Servo = 18;
             }
         }
     }
+
+    /* En la placa solo se espera; el boton se lee al terminar */
+    static void esperar_boton_ms(int ms) { esperar_ms(ms); }
+
+    /* 1 si el boton esta presionado, 0 si no */
+    static int leerBoton(void) {
+        return gpio_get_level(pin_Boton) == 0;
+    }
 #else
     #ifdef _WIN32
         #include <windows.h>
+        #include <conio.h>
         static void esperar_ms_real(int ms) { Sleep(ms); }
+
+        static void terminal_raw(int on) { (void)on; }
+
+        /* Revisa si se presiono la tecla 'b' */
+        static int hay_tecla_b(void) {
+            int encontrada = 0;
+            while (_kbhit()) {
+                int c = _getch();
+                if (c == 'b' || c == 'B') encontrada = 1;
+            }
+            return encontrada;
+        }
     #else
         #include <unistd.h>
+        #include <termios.h>
+        #include <sys/select.h>
         static void esperar_ms_real(int ms) { usleep((useconds_t)ms * 1000U); }
+
+        static struct termios term_orig;
+        static void terminal_raw(int on) {
+            if (on) {
+                struct termios t;
+                tcgetattr(0, &term_orig);
+                t = term_orig;
+                t.c_lflag &= ~(ICANON | ECHO);
+                tcsetattr(0, TCSANOW, &t);
+            } else {
+                tcsetattr(0, TCSANOW, &term_orig);
+            }
+        }
+
+        static int hay_tecla_b(void) {
+            int encontrada = 0;
+            fd_set f;
+            struct timeval tv = {0, 0};
+            FD_ZERO(&f);
+            FD_SET(0, &f);
+            while (select(1, &f, NULL, NULL, &tv) > 0) {
+                char c;
+                if (read(0, &c, 1) == 1 && (c == 'b' || c == 'B')) encontrada = 1;
+                FD_ZERO(&f);
+                FD_SET(0, &f);
+            }
+            return encontrada;
+        }
     #endif
 
     static unsigned long tiempo_sim = 0;
+    static int boton_sim = 0;
 
     static void esperar_ms(int ms) {
         esperar_ms_real(ms);
@@ -82,8 +134,8 @@ static int pin_Servo = 18;
     static unsigned long tiempoMs(void) { return tiempo_sim; }
 
     static void iniciarHardware(void) {
-        printf("[SIMULACION] Pines listos: Verde=%d, Rojo=%d, Servo=%d\n",
-               led_Verde, led_Rojo, pin_Servo);
+        printf("[SIMULACION] Pines listos: Verde=%d, Rojo=%d, Servo=%d, Boton=%d\n",
+               led_Verde, led_Rojo, pin_Servo, pin_Boton);
     }
 
     static void prender(int pin) { printf("[SIMULACION] Prende pin %d\n", pin); }
@@ -93,6 +145,19 @@ static int pin_Servo = 18;
         printf("[SIMULACION] Servo pulso = %d us\n", us);
         esperar_ms(500);
     }
+
+    /* En la PC: durante la espera, la tecla 'b' simula el boton */
+    static void esperar_boton_ms(int ms) {
+        boton_sim = 0;
+        terminal_raw(1);
+        for (int t = 0; t < ms; t += 50) {
+            if (hay_tecla_b()) boton_sim = 1;
+            esperar_ms(50);
+        }
+        terminal_raw(0);
+    }
+
+    static int leerBoton(void) { return boton_sim; }
 #endif
 
 /* ---------- Servo: grados -> microsegundos ---------- */
@@ -188,6 +253,53 @@ static void secuencia_servo(void) {
     apagar(led_Rojo);
 }
 
+/* ---------- Mision 5, Requisito 2: condicion de acceso ---------- */
+static int requisito2(void) {
+    /* Estado del sistema y hora simulada (cambiar a 22 para probar acceso = 0) */
+    int sistemaActivo = 1;
+    int horaSimulada  = 10;
+
+    /* 1. Avisar y esperar 3 segundos con el boton */
+    printf("\n--- Mision 5 / Requisito 2: condicion de acceso ---\n");
+    printf("Mantenga presionado el boton durante 3 segundos...\n");
+    esperar_boton_ms(3000);
+
+    /* 2. Leer el boton y guardarlo */
+    int boton = leerBoton();
+
+    /* 3. Horario permitido: de 7 a 21 h */
+    int enHorario = (horaSimulada >= 7 && horaSimulada <= 21);
+
+    /* 4. Acceso = las tres condiciones juntas */
+    int acceso = boton && sistemaActivo && enHorario;
+
+    printf("boton         = %d\n", boton);
+    printf("sistemaActivo = %d\n", sistemaActivo);
+    printf("horaSimulada  = %d\n", horaSimulada);
+    printf("enHorario     = %d\n", enHorario);
+    printf("acceso        = %d\n", acceso);
+
+    return acceso;
+}
+
+/* La puerta solo se abre si acceso = 1 */
+static void intentar_acceso(void) {
+    if (requisito2()) {
+        printf("ACCESO PERMITIDO: abriendo puerta\n");
+        apagar(led_Rojo);
+        prender(led_Verde);
+        printf("Servo a 90 grados: %d us\n", servoPulso(90));
+        esperar_ms(2000);
+        printf("Servo a 0 grados:  %d us\n", servoPulso(0));
+        apagar(led_Verde);
+        prender(led_Rojo);
+    } else {
+        printf("ACCESO DENEGADO: la puerta sigue cerrada\n");
+        servoPulso(0);
+        prender(led_Rojo);
+    }
+}
+
 static void pruebas_calculo(void) {
     compararFormulas();
     porcentajeNegados();
@@ -200,6 +312,7 @@ void app_main(void) {
     pruebas_calculo();
     secuencia_servo();
     secuencia_mision_3();
+    intentar_acceso();
 
     while (1) {
         imprimirTiempo(tiempoMs());
@@ -212,6 +325,7 @@ int main(void) {
     pruebas_calculo();
     secuencia_servo();
     secuencia_mision_3();
+    intentar_acceso();
 
     for (int i = 0; i < 5; i++) {
         imprimirTiempo(tiempoMs());
