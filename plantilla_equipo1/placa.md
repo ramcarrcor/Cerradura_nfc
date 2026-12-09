@@ -45,42 +45,46 @@ Pines de comunicación serial USB (GPIO 1 / TX y GPIO 3 / RX): Se usan para prog
 ![Diagrama de flujo](diagrama_flujo.jpg)
 ```mermaid
 flowchart TD
-  A([Inicio]) --> B[/cerrado/]
-    B --> C["Led verde; Led rojo; servo; Boton; tarjeta; falla;"]
-    C --> D[cerrar puerta]
+    Inicio(["Inicio"]) --> Cerrado[/"cerrado"/]
+    Cerrado --> Vars["Led verde; Led rojo; servo; Boton; tarjeta; Falla;"]
+    Vars --> Cerrar["Cerrar puerta"]
 
     %% Rama del botón
-    D --> E{boton}
-    E -- No --> D
-    E -- Sí --> F{Correcto}
-    F -- No --> D
-    F -- Sí --> G["abrir puerta; Led verde on;"]
+    Cerrar --> Boton{"boton"}
+    Boton -- "No" --> Cerrar
+    Boton -- "Si" --> Correcto{"Correcto"}
+    Correcto -- "No" --> Cerrar
+    Correcto -- "Si" --> Abrir1["abrir puerta; Led verde ON;"]
 
-    %% Rama de la tarjeta (Hoja 1)
-    D --> H{Tarjeta}
-    H -- No --> D
-    H -- Sí --> I{Es la llave}
+    %% Rama de la tarjeta
+    Cerrar --> Tarjeta{"Tarjeta"}
+    Tarjeta -- "No" --> Cerrar
+    Tarjeta -- "Si" --> Llave{"Es la llave"}
+    Llave -- "Si (a sig. pág.)" --> Abrir2["abrir puerta; encender led verde;"]
+    Llave -- "No" --> Error["Encender led rojo; Falla = Falla + 1;"]
 
-    I -- No --> J["Encender led rojo; falla = falla + 1;"]
-    J --> K{falla = 3}
-    K -- No --> D
-    K -- Sí --> L[Delay 3s]
-    L --> D
+    %% Control de fallas
+    Error --> Falla3{"Falla = 3"}
+    Falla3 -- "No" --> Cerrar
+    Falla3 -- "Si" --> Delay["Delay 35s"]
+    Delay --> Cerrar
 
-    I -- Sí --> M["abrir puerta; encender led verde;"]
+    %% Conector de regreso desde la página 2
+    C33(("33")) --> Cerrar
+PagAnt(["Pág. anterior"]) --> Llave2{"Es la llave"}
 
-    %% Continuación (Hoja 2: Bitácora y tarjeta maestra)
-    H -- Sí --> N{Es la llave}
-    N -- No --> O[/hora;/]
-    O --> P[/Bitacora/]
-    N -- Sí --> Q[/hora; abierto;/]
-    Q --> P
-    Q --> R{Es la maestra}
-    R -- No --> S((33))
-    R -- Sí --> T{dar de alta}
-    T -- No --> S
-    T -- Sí --> U[Dar de alta]
-    S --> D
+    Llave2 -- "No" --> Hora["hora;"]
+    Hora --> Bitacora["Bitacora"]
+
+    Llave2 -- "Si" --> HoraAbierto["hora; abierto;"]
+    HoraAbierto --- Bitacora
+    HoraAbierto --> Maestra{"Es la maestra"}
+
+    Maestra -- "No" --> C33(("33"))
+    Maestra -- "Si" --> DarAltaQ{"dar de alta"}
+
+    DarAltaQ -- "No" --> C33
+    DarAltaQ -- "Si" --> DarAlta["Dar de alta"]
     E --> F([Fin])
 ```
 
