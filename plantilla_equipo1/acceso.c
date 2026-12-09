@@ -1,4 +1,8 @@
 /* Archivo: main/main.c */
+/*
+ * Archivo:     acceso.c
+ * Equipo:      Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova
+ */
 /* Descripcion: Mision 9 en ESP-IDF: barrido suave del servo con for (0->90 y 90->0, cierre mas lento), cuenta regresiva 10..1 con parpadeo rojo y clave de pulsos. */
 
 #include <stdio.h>                  /* Permite usar printf() y fflush(stdout) para mostrar texto inmediato en el monitor serie. */
