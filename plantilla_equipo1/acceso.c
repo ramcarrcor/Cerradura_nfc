@@ -1,4 +1,11 @@
 /* Archivo: main/main.c */
+/*
+ * Archivo:     acceso.c
+ * Equipo:      Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova
+ * Descripcion: Pines de NUESTRA placa. Se llenan en la hora 1 con la
+ *              informacion de placa.md. Un -1 significa "sin conectar".
+ *              El profesor revisa este archivo antes de conectar nada.
+ */
 /* Descripcion: Mision 3 en ESP-IDF : datos en variables, letrero y parpadeo. */
 
 #include <stdio.h>                  /* Habilita printf() para enviar texto por el monitor serie (como Serial.print en Arduino). */
