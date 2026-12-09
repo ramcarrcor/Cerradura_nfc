@@ -43,6 +43,52 @@ Pines de comunicación serial USB (GPIO 1 / TX y GPIO 3 / RX): Se usan para prog
 ## 6. Diagrama de flujo de la cerradura (requisitos 1 a 4)
 
 ![Diagrama de flujo](diagrama_flujo.jpg)
+flowchart TD
+    Inicio(["Inicio"]) --> Cerrado[/"cerrado"/]
+    Cerrado --> Vars["Led verde; Led rojo; servo; Boton; tarjeta; Falla;"]
+    Vars --> Cerrar["Cerrar puerta"]
+
+    %% Rama del botón
+    Cerrar --> Boton{"boton"}
+    Boton -- "No" --> Cerrar
+    Boton -- "Si" --> Correcto{"Correcto"}
+    Correcto -- "No" --> Cerrar
+    Correcto -- "Si" --> Abrir1["abrir puerta; Led verde ON;"]
+
+    %% Rama de la tarjeta
+    Cerrar --> Tarjeta{"Tarjeta"}
+    Tarjeta -- "No" --> Cerrar
+    Tarjeta -- "Si" --> Llave{"Es la llave"}
+    Llave -- "Si (a sig. pág.)" --> Abrir2["abrir puerta; encender led verde;"]
+    Llave -- "No" --> Error["Encender led rojo; Falla = Falla + 1;"]
+
+    %% Control de fallas
+    Error --> Falla3{"Falla = 3"}
+    Falla3 -- "No" --> Cerrar
+    Falla3 -- "Si" --> Delay["Delay 35s"]
+    Delay --> Cerrar
+
+    %% Conector de regreso desde la página 2
+    C33(("33")) --> Cerrar
+Foto 2: Validación y bitácora
+Mermaid
+
+
+flowchart TD
+    PagAnt(["Pág. anterior"]) --> Llave2{"Es la llave"}
+
+    Llave2 -- "No" --> Hora["hora;"]
+    Hora --> Bitacora["Bitacora"]
+
+    Llave2 -- "Si" --> HoraAbierto["hora; abierto;"]
+    HoraAbierto --- Bitacora
+    HoraAbierto --> Maestra{"Es la maestra"}
+
+    Maestra -- "No" --> C33(("33"))
+    Maestra -- "Si" --> DarAltaQ{"dar de alta"}
+
+    DarAltaQ -- "No" --> C33
+    DarAltaQ -- "Si" --> DarAlta["Dar de alta"]
 <img width="899" height="1599" alt="WhatsApp Image 2026-12-08 at 3 52 25 PM" src="https://github.com/user-attachments/assets/36fc62fb-b23e-4cbb-85b9-b25addf073dc" />
 <img width="899" height="1599" alt="WhatsApp Image 2026-12-08 at 3 52 41 PM" src="https://github.com/user-attachments/assets/f98efec0-f691-4f90-9f64-0f751ce4f46c" />
 
