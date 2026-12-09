@@ -1,4 +1,7 @@
 /* Archivo: main/main.c */
+/*
+ * Archivo:     acceso.h
+ * Equipo:      Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova
 /* Descripcion: Abre (90 deg, 1 parpadeo verde, estado 'A') y cierra (0 deg, 2 parpadeos rojos, estado 'C') con mensajes en serie. */
 
 #include <stdio.h>                  /* Habilita printf() para enviar mensajes al monitor serie. */
