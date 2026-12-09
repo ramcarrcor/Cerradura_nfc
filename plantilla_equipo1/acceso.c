@@ -1,6 +1,6 @@
 /* Archivo: main/main.c */
-/*Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova*\
-/* Descripcion: Mision 11 en ESP-IDF: version 1.0 ordenada en funciones sin parametros, con prototipos y fichas de documentacion. */
+/*Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova*/
+/* Descripcion: Mision 12 en ESP-IDF: funciones con parametros y retorno, formula del servo en un solo lugar, reloj [hh:mm:ss] en cada intento y rondas de alarma parametrizadas. */
 
 #include <stdio.h>                  /* Permite usar printf() y fflush(stdout) en el monitor serie. */
 #include "driver/gpio.h"            /* Controla pines digitales (GPIO) para LEDs y boton. */
@@ -15,278 +15,361 @@
 #define PIN_BOTON     GPIO_NUM_4   /* Pin GPIO del boton (activo en nivel alto: 1 = presionado, 0 = suelto). */
 
 #define CLAVE_PULSOS       3        /* Cantidad de pulsaciones requeridas para abrir la cerradura. */
-#define VENTANA_CLAVE_MS   3000L    /* Duracion en ms de la ventana para completar la clave (3 segundos). */
-#define SEGUNDOS_BLOQUEO   10       /* Segundos de bloqueo tras 3 fallos seguidos (cuenta regresiva 10 a 1). */
+#define VENTANA_CLAVE_MS   3000     /* Duracion en ms de la ventana para completar la clave (3 segundos). */
+#define SEGUNDOS_ABIERTA   3        /* Segundos que permanece abierta la puerta antes de cerrar. */
+#define SEGUNDOS_BLOQUEO   10       /* Segundos de bloqueo tras 3 fallos seguidos. */
+#define RONDAS_ALARMA      3        /* Reto opcional: rondas de alarma de 3 destellos rapidos antes del bloqueo. */
+#define DESTELLOS_RONDA    3        /* Destellos rapidos por ronda de alarma. */
+#define PAUSA_ALARMA_MS    80       /* Duracion en ms de cada encendido/apagado de alarma rapida. */
 
 #define PASO_GRADOS        10       /* Incremento/decremento escalonado del servo en cada paso (10 grados). */
 #define PAUSA_ABRIR_MS     40       /* Pausa por paso al abrir (0 -> 90 deg). */
 #define PAUSA_CERRAR_MS    90       /* Pausa por paso al cerrar (90 -> 0 deg), mas lenta que al abrir. */
 
-#define RONDAS_ALARMA      3        /* Numero de rondas de la alarma previa al bloqueo. */
-#define DESTELLOS_RONDA    3        /* Numero de destellos rapidos por ronda de alarma. */
-#define PAUSA_ALARMA_MS    80       /* Duracion en ms de cada encendido/apagado del destello rapido. */
-
 /* ============================================================================
- * PROTOTIPOS DE FUNCIONES SIN PARAMETROS (ANTES DE app_main)
+ * PROTOTIPOS DE FUNCIONES (ANTES DE app_main)
  * ============================================================================ */
-static void mostrar_letrero_inicial(void);      /* Prototipo: imprime letrero y prepara hardware inicial. */
-static void esperar_primera_pulsacion(void);    /* Prototipo: espera el primer pulso y a que suelten el boton. */
-static void contar_pulsaciones_ventana(void);   /* Prototipo (reto opcional): cuenta pulsos en la ventana de 3 s. */
-static void abrir_puerta(void);                 /* Prototipo: abre con parpadeo verde, barra con # y % y cierre suave. */
-static void negar_acceso(void);                 /* Prototipo: registra fallo y dispara alarma y bloqueo al 3er fallo. */
-static void bloquear_sistema(void);             /* Prototipo: ejecuta alarma 3x3 y cuenta regresiva de 10 a 1. */
+static void mostrarLetreroInicial(void);               /* Prototipo: muestra letrero inicial y prepara hardware. */
+static void esperarPrimeraPulsacion(void);             /* Prototipo: espera el primer pulso y a que suelten el boton. */
+static int contarPulsos(int ventanaMs);                /* Prototipo: cuenta pulsos en ventanaMs y devuelve el total. */
+static void abrirPuerta(int segundosAbierta);          /* Prototipo: abre suave con barra, espera segundosAbierta y cierra suave. */
+static void negarAcceso(int pulsosRecibidos);          /* Prototipo: suma fallo y dispara bloquear() al 3er fallo seguido. */
+static void bloquear(int segundosBloqueo, int rondasAlarma); /* Prototipo: da rondasAlarma de 3 destellos y cuenta regresiva segundosBloqueo..1. */
+static void imprimirHora(long ms);                     /* Prototipo: imprime ms en formato [hh:mm:ss]. */
 
-static void esperar_ms(int ms);                 /* Prototipo auxiliar: pausa la tarea durante ms milisegundos. */
-static long tiempo_ms(void);                    /* Prototipo auxiliar: devuelve milisegundos desde el arranque. */
-static void iniciar_leds(void);                 /* Prototipo auxiliar: configura pines de LEDs verde y rojo. */
-static void iniciar_boton(void);                /* Prototipo auxiliar: configura pin del boton con pull-down. */
-static int leer_boton(void);                    /* Prototipo auxiliar: lee boton (1 presionado, 0 suelto). */
-static void iniciar_servo(void);                /* Prototipo auxiliar: configura canal PWM a 50 Hz para servo. */
-static int grados_a_us(int angulo);             /* Prototipo auxiliar: convierte grados (0..180) a us (500..2500). */
-static void aplicar_pulso_servo(int angulo);    /* Prototipo auxiliar: envia pulso PWM al angulo indicado. */
-static void barrido_abrir_suave_con_barra(void); /* Prototipo auxiliar: barre 0->90 deg dibujando barra con #. */
-static void barrido_cerrar_suave(void);         /* Prototipo auxiliar: barre 90->0 deg mas lento que al abrir. */
-static void parpadear_verde_una_vez(void);      /* Prototipo auxiliar: parpadea 1 vez el LED verde al abrir. */
-static void parpadear_rojo_dos_veces(void);     /* Prototipo auxiliar: parpadea 2 veces el LED rojo al cerrar. */
+static int pulsoDesdeAngulo(int angulo);               /* Prototipo: UNICA formula de grados (0..180) a us (500..2500). */
+static void moverMotor(int angulo);                    /* Prototipo: usa pulsoDesdeAngulo(angulo) para mover el servo. */
+static void parpadearRojo(int veces, int ms);          /* Prototipo: parpadea el LED rojo "veces" con duracion "ms". */
+static void parpadearVerde(int veces, int ms);         /* Prototipo: parpadea el LED verde "veces" con duracion "ms". */
 
-/* Estado compartido entre funciones sin parametros (evita pasar argumentos). */
-static int g_pulsos = 0;            /* Pulsos acumulados en el intento actual. */
-static int g_fallos_seguidos = 0;   /* Fallos consecutivos acumulados hasta el momento. */
+static void esperar_ms(int ms);                        /* Prototipo auxiliar: pausa la tarea ms milisegundos. */
+static long tiempo_ms(void);                           /* Prototipo auxiliar: devuelve milisegundos desde el encendido. */
+static void iniciar_leds(void);                        /* Prototipo auxiliar: configura pines de LEDs. */
+static void iniciar_boton(void);                       /* Prototipo auxiliar: configura pin de boton con pull-down. */
+static int leer_boton(void);                           /* Prototipo auxiliar: lee boton (1 presionado, 0 suelto). */
+static void iniciar_servo(void);                       /* Prototipo auxiliar: configura canal PWM a 50 Hz. */
+static void barridoAbrirSuaveConBarra(void);           /* Prototipo auxiliar: barre 0->90 deg con barra de '#' y %. */
+static void barridoCerrarSuave(void);                   /* Prototipo auxiliar: barre 90->0 deg mas lento. */
+
+/* Estado compartido de fallos consecutivos entre intentos. */
+static int g_fallos_seguidos = 0;   /* Contador de fallos consecutivos (se reinicia al acertar o tras bloquear). */
 
 /* ============================================================================
- * FUNCION PRINCIPAL (SE LEE COMO UN INDICE, MENOS DE 30 LINEAS)
+ * FUNCION PRINCIPAL (SE LEE COMO UN INDICE)
  * ============================================================================ */
 void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
 {
-    mostrar_letrero_inicial();      /* 1. Muestra letrero inicial e inicializa perifericos. */
+    int pulsos_intento = 0;         /* Total de pulsos detectados en el intento actual (declarada al inicio). */
 
-    while (1) {                     /* 2. Bucle infinito: la cerradura permanece siempre activa. */
-        esperar_primera_pulsacion(); /* 3. Espera la primera pulsacion y a que suelten el boton. */
-        contar_pulsaciones_ventana(); /* 4. Cuenta las pulsaciones durante la ventana de 3 segundos. */
+    mostrarLetreroInicial();        /* 1. Muestra letrero inicial e inicializa hardware. */
 
-        if (g_pulsos == CLAVE_PULSOS) { /* 5. Si la cantidad de pulsos coincide con la clave (3): */
-            abrir_puerta();         /* 6. Abre suavemente con barra, espera y cierra suavemente. */
-        } else {                    /* 7. Si no coincide con la clave: */
-            negar_acceso();         /* 8. Suma fallo y, si llega a 3 seguidos, bloquea el sistema. */
+    while (1) {                     /* 2. Bucle infinito: la cerradura nunca se apaga. */
+        esperarPrimeraPulsacion();  /* 3. Espera la primera pulsacion y a que suelten el boton. */
+        printf("[INTENTO] ");       /* Prefijo del intento actual. */
+        imprimirHora(tiempo_ms());  /* 4. Imprime la hora del intento en formato [hh:mm:ss]. */
+        printf("\n");               /* Salto de linea tras imprimir la hora. */
+        fflush(stdout);             /* Muestra la hora de inmediato. */
+
+        pulsos_intento = contarPulsos(VENTANA_CLAVE_MS); /* 5. Cuenta pulsos en la ventana y devuelve el total. */
+
+        if (pulsos_intento == CLAVE_PULSOS) { /* 6. Si coincide con la clave (3 pulsaciones): */
+            abrirPuerta(SEGUNDOS_ABIERTA); /* 7. Abre suavemente, espera SEGUNDOS_ABIERTA y cierra suave. */
+        } else {                    /* 8. Si no coincide con la clave: */
+            negarAcceso(pulsos_intento); /* 9. Registra el fallo y bloquea si llega a 3 seguidos. */
         }                           /* Fin del condicional de validacion. */
     }                               /* Fin del bucle infinito while (1). */
 }                                   /* Fin de app_main. */
 
 /* ============================================================================
- * DEFINICIONES DE FUNCIONES PRINCIPALES CON SU FICHA DE DOCUMENTACION
+ * DEFINICIONES DE FUNCIONES PRINCIPALES Y DE UTILIDAD
  * ============================================================================ */
 
 /*
- * Ficha de funcion: mostrar_letrero_inicial
- * Proposito : Imprime el encabezado v1.0, configura LEDs, boton y servo, y deja la cerradura cerrada en 0 deg.
+ * Ficha de funcion: pulsoDesdeAngulo
+ * Proposito : Convierte un angulo en grados (0 a 180) a ancho de pulso en microsegundos (500 a 2500).
+ * Entradas  : int angulo (angulo en grados).
+ * Salidas   : int (pulso en microsegundos calculado con la formula de la hora 4).
+ * Efectos   : Ninguno (unica formula de conversion en todo el programa).
+ */
+static int pulsoDesdeAngulo(int angulo) /* UNICA formula del servo en todo el programa. */
+{
+    return 500 + angulo * 2000 / 180; /* Multiplica antes de dividir para evitar truncamiento entero a 0. */
+}                                   /* Fin de pulsoDesdeAngulo. */
+
+/*
+ * Ficha de funcion: moverMotor
+ * Proposito : Calcula el pulso con pulsoDesdeAngulo(angulo) y mueve el servo al angulo indicado.
+ * Entradas  : int angulo (angulo objetivo en grados).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Actualiza el ciclo de trabajo PWM en PIN_SERVO.
+ */
+static void moverMotor(int angulo)  /* Mueve el servomotor usando exclusivamente pulsoDesdeAngulo(angulo). */
+{
+    int pulso_us = pulsoDesdeAngulo(angulo); /* Obtiene microsegundos usando la unica formula del servo. */
+    uint32_t duty = (uint32_t)pulso_us * 16383U / 20000U; /* Convierte microsegundos (en ciclo de 20000 us) a 14 bits. */
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty); /* Carga el pulso calculado en el canal PWM. */
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0); /* Aplica el pulso en el pin del servo. */
+}                                   /* Fin de moverMotor. */
+
+/*
+ * Ficha de funcion: parpadearRojo
+ * Proposito : Hace parpadear el LED rojo una cantidad dada de veces con una duracion por estado.
+ * Entradas  : int veces (cantidad de parpadeos), int ms (duracion en ms de encendido y de apagado).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Alterna PIN_LED_ROJO entre 1 y 0 "veces" repitiendo pausas de "ms" milisegundos.
+ */
+static void parpadearRojo(int veces, int ms) /* Parpadea el LED rojo "veces" con pausa de "ms" ms. */
+{
+    int i = 0;                      /* Contador de parpadeos (declarado al inicio del bloque). */
+    for (i = 1; i <= veces; i++) {  /* Repite el ciclo de encendido/apagado "veces" veces. */
+        gpio_set_level(PIN_LED_ROJO, 1); /* Enciende el LED rojo. */
+        esperar_ms(ms);             /* Mantiene encendido "ms" milisegundos. */
+        gpio_set_level(PIN_LED_ROJO, 0); /* Apaga el LED rojo. */
+        esperar_ms(ms);             /* Mantiene apagado "ms" milisegundos. */
+    }                               /* Fin del bucle for. */
+}                                   /* Fin de parpadearRojo. */
+
+/*
+ * Ficha de funcion: parpadearVerde
+ * Proposito : Hace parpadear el LED verde una cantidad dada de veces con una duracion por estado.
+ * Entradas  : int veces (cantidad de parpadeos), int ms (duracion en ms de encendido y de apagado).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Alterna PIN_LED_VERDE entre 1 y 0 "veces" con pausas de "ms" milisegundos.
+ */
+static void parpadearVerde(int veces, int ms) /* Parpadea el LED verde "veces" con pausa de "ms" ms. */
+{
+    int i = 0;                      /* Contador de parpadeos (declarado al inicio del bloque). */
+    for (i = 1; i <= veces; i++) {  /* Repite el ciclo de encendido/apagado "veces" veces. */
+        gpio_set_level(PIN_LED_VERDE, 1); /* Enciende el LED verde. */
+        esperar_ms(ms);             /* Mantiene encendido "ms" milisegundos. */
+        gpio_set_level(PIN_LED_VERDE, 0); /* Apaga el LED verde. */
+        esperar_ms(ms);             /* Mantiene apagado "ms" milisegundos. */
+    }                               /* Fin del bucle for. */
+}                                   /* Fin de parpadearVerde. */
+
+/*
+ * Ficha de funcion: contarPulsos
+ * Proposito : Cuenta las pulsaciones restantes durante ventanaMs milisegundos (contando la primera ya hecha).
+ * Entradas  : int ventanaMs (duracion de la ventana en milisegundos).
+ * Salidas   : int (total de pulsaciones registradas en el intento).
+ * Efectos   : Lee el boton con antirrebote e imprime cada pulsacion en el monitor serie.
+ */
+static int contarPulsos(int ventanaMs) /* Cuenta pulsaciones en ventanaMs y devuelve el total. */
+{
+    int pulsos = 1;                 /* Inicia en 1 porque la primera pulsacion ya fue detectada y soltada. */
+    long inicio = tiempo_ms();      /* Marca el instante de inicio de la ventana en milisegundos. */
+    int boton_actual = 0;           /* Lectura instantanea del boton. */
+    int boton_anterior = 0;         /* Lectura previa del boton para detectar flanco de subida (0 -> 1). */
+
+    printf("[CLAVE] Pulso 1 detectado. Ventana de %d ms activa...\n", ventanaMs); /* Avisa inicio de ventana. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    while ((tiempo_ms() - inicio) < (long)ventanaMs) { /* Mientras no haya vencido ventanaMs: */
+        boton_actual = leer_boton(); /* Lee el estado actual del boton. */
+
+        if (boton_actual == 1 && boton_anterior == 0) { /* Detecta flanco de subida (nueva pulsacion). */
+            esperar_ms(30);         /* Antirrebote mecánico. */
+            if (leer_boton() == 1) { /* Confirma que sigue presionado. */
+                pulsos++;           /* Incrementa el contador local de pulsos. */
+                printf("[CLAVE] Pulso %d detectado (tiempo: %ld ms).\n", pulsos, tiempo_ms() - inicio); /* Informa pulso. */
+                fflush(stdout);     /* Muestra el pulso de inmediato. */
+            }                       /* Fin de confirmacion antirrebote. */
+        }                           /* Fin de deteccion de flanco. */
+
+        boton_anterior = boton_actual; /* Actualiza lectura anterior. */
+        esperar_ms(15);             /* Pausa breve de muestreo. */
+    }                               /* Fin de ventana de tiempo. */
+
+    printf("[RESUMEN] Pulsaciones recibidas: %d (clave: %d).\n", pulsos, CLAVE_PULSOS); /* Muestra resumen. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+    return pulsos;                  /* Devuelve el total de pulsos contados. */
+}                                   /* Fin de contarPulsos. */
+
+/*
+ * Ficha de funcion: imprimirHora
+ * Proposito : Convierte milisegundos transcurridos a horas, minutos y segundos e imprime [hh:mm:ss].
+ * Entradas  : long ms (milisegundos transcurridos desde el arranque).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Imprime [hh:mm:ss] en stdout y llama a fflush(stdout).
+ */
+static void imprimirHora(long ms)   /* Formatea "ms" en [hh:mm:ss] y lo imprime. */
+{
+    long total_seg = ms / 1000L;    /* Convierte milisegundos a segundos totales. */
+    int horas = (int)(total_seg / 3600L); /* Calcula horas completas. */
+    int minutos = (int)((total_seg % 3600L) / 60L); /* Calcula minutos restantes. */
+    int segundos = (int)(total_seg % 60L); /* Calcula segundos restantes. */
+
+    printf("[%02d:%02d:%02d]", horas, minutos, segundos); /* Imprime en formato [hh:mm:ss] con dos digitos. */
+    fflush(stdout);                 /* Asegura salida inmediata en pantalla. */
+}                                   /* Fin de imprimirHora. */
+
+/*
+ * Ficha de funcion: mostrarLetreroInicial
+ * Proposito : Imprime el letrero de la v1.0, inicializa LEDs, boton y servo, y deja la puerta cerrada en 0 deg.
  * Entradas  : Ninguna (void).
  * Salidas   : Ninguna (void).
- * Efectos   : Configura GPIOs/LEDC, enciende LED rojo, mueve servo a 0 deg y reinicia contadores globales.
+ * Efectos   : Reinicia g_fallos_seguidos, configura perifericos y enciende el LED rojo.
  */
-static void mostrar_letrero_inicial(void) /* Inicializa hardware y muestra el letrero de arranque. */
+static void mostrarLetreroInicial(void) /* Inicializa hardware y muestra letrero inicial. */
 {
-    g_pulsos = 0;                   /* Inicializa contador de pulsos en 0. */
-    g_fallos_seguidos = 0;          /* Inicializa contador de fallos seguidos en 0. */
+    g_fallos_seguidos = 0;          /* Reinicia contador de fallos consecutivos al arrancar. */
 
-    printf("=== CERRADURA NFC v1.0 - MISION 11 (FUNCIONES) ===\n"); /* Letrero inicial al encender. */
-    fflush(stdout);                 /* Imprime de inmediato en monitor serie. */
+    printf("=== CERRADURA NFC v1.0 - MISION 12 (PARAMETROS Y RETORNO) ===\n"); /* Letrero inicial. */
+    fflush(stdout);                 /* Imprime de inmediato. */
 
     iniciar_leds();                 /* Configura LED verde y LED rojo. */
     iniciar_boton();                /* Configura el boton. */
     iniciar_servo();                /* Configura el servomotor PWM. */
 
     gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo indicando estado inicial cerrado. */
-    aplicar_pulso_servo(0);         /* Asegura posicion inicial en 0 grados. */
-}                                   /* Fin de mostrar_letrero_inicial. */
+    moverMotor(0);                  /* Mueve servo a 0 grados usando moverMotor(). */
+}                                   /* Fin de mostrarLetreroInicial. */
 
 /*
- * Ficha de funcion: esperar_primera_pulsacion
+ * Ficha de funcion: esperarPrimeraPulsacion
  * Proposito : Espera con do-while a que presionen el boton y luego espera a que lo suelten.
  * Entradas  : Ninguna (void).
  * Salidas   : Ninguna (void).
- * Efectos   : Deja g_pulsos = 1 al completar la primera pulsacion limpia.
+ * Efectos   : Deja el boton libre tras detectar la primera pulsacion valida.
  */
-static void esperar_primera_pulsacion(void) /* Espera primer pulso y liberacion del boton. */
+static void esperarPrimeraPulsacion(void) /* Espera primer pulso y liberacion del boton. */
 {
     int boton_actual = 0;           /* Lectura actual del boton (declarada al inicio del bloque). */
 
-    g_pulsos = 0;                   /* Reinicia el contador antes de esperar el primer pulso. */
     printf("[ESPERA] Presiona el boton para iniciar la clave de %d pulsaciones...\n", CLAVE_PULSOS); /* Avisa espera. */
-    fflush(stdout);                 /* Muestra el mensaje de inmediato. */
-
-    do {                            /* Repite hasta detectar boton presionado (nivel 1). */
-        boton_actual = leer_boton(); /* Lee el estado del boton. */
-        esperar_ms(20);             /* Pausa breve para no saturar el CPU. */
-    } while (boton_actual == 0);    /* Continua mientras el boton siga sin presionar (0). */
-
-    esperar_ms(30);                 /* Antirrebote tras pulsar. */
-    while (leer_boton() == 1) {     /* Espera a que suelten el boton para evitar contar una pulsacion larga varias veces. */
-        esperar_ms(20);             /* Pausa corta mientras sigue presionado. */
-    }                               /* Fin de espera a soltar. */
-    esperar_ms(30);                 /* Antirrebote tras soltar. */
-
-    g_pulsos = 1;                   /* Registra la primera pulsacion ya completada. */
-}                                   /* Fin de esperar_primera_pulsacion. */
-
-/*
- * Ficha de funcion: contar_pulsaciones_ventana
- * Proposito : Cuenta las pulsaciones restantes durante VENTANA_CLAVE_MS (3 segundos) desde el primer pulso.
- * Entradas  : Ninguna (void).
- * Salidas   : Ninguna (void).
- * Efectos   : Actualiza g_pulsos y muestra en serie cada pulsacion y el total recibido.
- */
-static void contar_pulsaciones_ventana(void) /* Reto opcional: conteo de pulsos en la ventana de tiempo. */
-{
-    long inicio = tiempo_ms();      /* Marca de tiempo en ms al iniciar la ventana (declarada al inicio). */
-    int boton_actual = 0;           /* Lectura actual del boton. */
-    int boton_anterior = 0;         /* Lectura previa del boton para detectar flanco de subida. */
-
-    printf("[CLAVE] Pulso 1 detectado. Ventana de %ld ms activa...\n", VENTANA_CLAVE_MS); /* Avisa inicio de conteo. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
-    while ((tiempo_ms() - inicio) < VENTANA_CLAVE_MS) { /* Mientras no venza la ventana de 3 segundos: */
-        boton_actual = leer_boton(); /* Lee estado actual del boton. */
+    do {                            /* Repite hasta detectar boton presionado (nivel 1). */
+        boton_actual = leer_boton(); /* Lee estado del boton. */
+        esperar_ms(20);             /* Pausa breve. */
+    } while (boton_actual == 0);    /* Continua mientras no este presionado (0). */
 
-        if (boton_actual == 1 && boton_anterior == 0) { /* Detecta flanco de 0 a 1 (nueva pulsacion). */
-            esperar_ms(30);         /* Antirrebote mecánico. */
-            if (leer_boton() == 1) { /* Confirma que sigue presionado. */
-                g_pulsos++;         /* Suma 1 pulsacion al contador global. */
-                printf("[CLAVE] Pulso %d detectado (tiempo: %ld ms).\n", g_pulsos, tiempo_ms() - inicio); /* Informa pulso. */
-                fflush(stdout);     /* Muestra el pulso de inmediato. */
-            }                       /* Fin de confirmacion antirrebote. */
-        }                           /* Fin de deteccion de flanco. */
-
-        boton_anterior = boton_actual; /* Actualiza estado anterior. */
-        esperar_ms(15);             /* Pausa corta de muestreo. */
-    }                               /* Fin del bucle de ventana de tiempo. */
-
-    printf("[RESUMEN] Pulsaciones recibidas: %d (clave: %d).\n", g_pulsos, CLAVE_PULSOS); /* Muestra resumen. */
-    fflush(stdout);                 /* Muestra el resumen de inmediato. */
-}                                   /* Fin de contar_pulsaciones_ventana. */
+    esperar_ms(30);                 /* Antirrebote tras pulsar. */
+    while (leer_boton() == 1) {     /* Espera a que suelten el boton para no contar una pulsacion larga varias veces. */
+        esperar_ms(20);             /* Pausa breve mientras sigue presionado. */
+    }                               /* Fin de espera a soltar. */
+    esperar_ms(30);                 /* Antirrebote tras soltar. */
+}                                   /* Fin de esperarPrimeraPulsacion. */
 
 /*
- * Ficha de funcion: abrir_puerta
- * Proposito : Reinicia fallos, abre suavemente con barra de progreso, espera 3 s y cierra suavemente.
- * Entradas  : Ninguna (void).
+ * Ficha de funcion: abrirPuerta
+ * Proposito : Reinicia fallos, abre suavemente con barra, espera segundosAbierta segundos y cierra suavemente.
+ * Entradas  : int segundosAbierta (segundos que permanece abierta la cerradura).
  * Salidas   : Ninguna (void).
- * Efectos   : Cambia estado a 'A' y luego a 'C', controla LEDs y mueve el servo de 0 a 90 y de 90 a 0 deg.
+ * Efectos   : Cambia estado a 'A' y luego a 'C', controla LEDs y mueve el servo.
  */
-static void abrir_puerta(void)      /* Ejecuta la secuencia completa de apertura y cierre de la cerradura. */
+static void abrirPuerta(int segundosAbierta) /* Abre suave, espera segundosAbierta y cierra suave. */
 {
-    char estado = 'A';              /* Estado de apertura (declarada al inicio del bloque). */
+    char estado = 'A';              /* Estado inicial al abrir: 'A' (declarada al inicio del bloque). */
 
     g_fallos_seguidos = 0;          /* Un acierto reinicia la cuenta de fallos consecutivos a 0. */
     printf("[ACCESO] Clave correcta! Fallos seguidos reiniciados a 0.\n"); /* Confirma clave correcta. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
-    printf("[ACCION] Abriendo cerradura (v1.0)...\n"); /* Informa apertura. */
+    printf("[ACCION] Abriendo cerradura...\n"); /* Informa apertura. */
     fflush(stdout);                 /* Imprime de inmediato. */
     gpio_set_level(PIN_LED_ROJO, 0); /* Apaga el LED rojo. */
-    parpadear_verde_una_vez();      /* Parpadea el LED verde 1 vez. */
-    barrido_abrir_suave_con_barra(); /* Barrido suave de 0 a 90 deg con barra y porcentaje. */
+    printf("[LED] Parpadeo 1 del LED VERDE al abrir...\n"); /* Avisa parpadeo verde. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+    parpadearVerde(1, 250);         /* Parpadea el LED verde 1 vez con pausa de 250 ms. */
+    barridoAbrirSuaveConBarra();    /* Barrido suave de 0 a 90 deg con barra de '#' y porcentaje. */
     gpio_set_level(PIN_LED_VERDE, 1); /* Deja el LED verde encendido fijo. */
-    printf("[ESTADO] Cerradura en '%c' (ABIERTA) - 90 grados, LED VERDE encendido.\n\n", estado); /* Muestra estado abierto. */
+    printf("[ESTADO] Cerradura en '%c' (ABIERTA) - 90 grados, LED VERDE encendido.\n", estado); /* Muestra estado abierto. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
-    esperar_ms(3000);               /* Mantiene la puerta abierta 3 segundos. */
+    esperar_ms(segundosAbierta * 1000); /* Espera los segundos indicados en segundosAbierta. */
 
     estado = 'C';                   /* Actualiza estado a cerrada ('C'). */
-    printf("[ACCION] Cerrando cerradura (v1.0)...\n"); /* Informa cierre. */
+    printf("[ACCION] Cerrando cerradura...\n"); /* Informa cierre. */
     fflush(stdout);                 /* Imprime de inmediato. */
     gpio_set_level(PIN_LED_VERDE, 0); /* Apaga el LED verde. */
-    parpadear_rojo_dos_veces();     /* Parpadea el LED rojo 2 veces. */
-    barrido_cerrar_suave();         /* Barrido suave mas lento de 90 a 0 deg. */
+    printf("[LED] 2 parpadeos del LED ROJO al cerrar...\n"); /* Avisa 2 parpadeos rojos. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+    parpadearRojo(2, 250);          /* Parpadea el LED rojo 2 veces con pausa de 250 ms. */
+    barridoCerrarSuave();           /* Barrido suave mas lento de 90 a 0 deg. */
     gpio_set_level(PIN_LED_ROJO, 1); /* Deja el LED rojo encendido fijo. */
     printf("[ESTADO] Cerradura en '%c' (CERRADA) - 0 grados, LED ROJO encendido.\n\n", estado); /* Muestra estado cerrado. */
     fflush(stdout);                 /* Imprime de inmediato. */
-}                                   /* Fin de abrir_puerta. */
+}                                   /* Fin de abrirPuerta. */
 
 /*
- * Ficha de funcion: negar_acceso
- * Proposito : Suma un fallo consecutivo, mantiene cerrada la puerta y activa el bloqueo al tercer fallo.
- * Entradas  : Ninguna (void).
+ * Ficha de funcion: negarAcceso
+ * Proposito : Suma un fallo consecutivo, mantiene cerrada la puerta y llama a bloquear() al 3er fallo seguido.
+ * Entradas  : int pulsosRecibidos (cantidad de pulsos detectados en el intento fallido).
  * Salidas   : Ninguna (void).
- * Efectos   : Incrementa g_fallos_seguidos, deja LED rojo ON y llama a bloquear_sistema() si llega a 3.
+ * Efectos   : Incrementa g_fallos_seguidos, deja LED rojo ON y dispara bloquear() si llega a 3.
  */
-static void negar_acceso(void)      /* Gestiona un intento fallido y el disparo del bloqueo tras 3 fallos. */
+static void negarAcceso(int pulsosRecibidos) /* Registra fallo y dispara bloqueo al 3er fallo seguido. */
 {
     g_fallos_seguidos++;            /* Suma 1 fallo consecutivo. */
-    printf("[DENEGADO] Clave incorrecta (%d pulsos). Fallos seguidos: %d/3.\n\n", g_pulsos, g_fallos_seguidos); /* Informa fallo. */
+    printf("[DENEGADO] Clave incorrecta (%d pulsos). Fallos seguidos: %d/3.\n\n", pulsosRecibidos, g_fallos_seguidos); /* Informa fallo. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
     gpio_set_level(PIN_LED_ROJO, 1); /* Mantiene LED rojo encendido. */
-    aplicar_pulso_servo(0);         /* Mantiene el servo en 0 grados. */
+    moverMotor(0);                  /* Mantiene el servo en 0 grados. */
 
     if (g_fallos_seguidos >= 3) {   /* Al tercer fallo seguido: */
-        bloquear_sistema();         /* Ejecuta alarma y cuenta regresiva de bloqueo. */
+        bloquear(SEGUNDOS_BLOQUEO, RONDAS_ALARMA); /* Bloquea pasando segundos y rondas de alarma. */
         g_fallos_seguidos = 0;      /* Reinicia el contador de fallos tras cumplir el bloqueo. */
     }                               /* Fin del bloque de 3 fallos. */
-}                                   /* Fin de negar_acceso. */
+}                                   /* Fin de negarAcceso. */
 
 /*
- * Ficha de funcion: bloquear_sistema
- * Proposito : Ejecuta 3 rondas de 3 destellos rapidos de alarma y luego cuenta regresiva de 10 a 1.
- * Entradas  : Ninguna (void).
+ * Ficha de funcion: bloquear
+ * Proposito : Da rondasAlarma rondas de 3 destellos rapidos y luego cuenta regresiva de segundosBloqueo a 1.
+ * Entradas  : int segundosBloqueo (duracion en segundos del bloqueo), int rondasAlarma (rondas de alarma previas).
  * Salidas   : Ninguna (void).
- * Efectos   : Parpadea el LED rojo, imprime la alarma y la cuenta regresiva con fflush(stdout), y deja rojo ON.
+ * Efectos   : Parpadea el LED rojo, imprime alarma y cuenta regresiva con fflush(stdout), y deja rojo ON.
  */
-static void bloquear_sistema(void)  /* Ejecuta alarma 3x3 y cuenta regresiva de bloqueo de 10 a 1. */
+static void bloquear(int segundosBloqueo, int rondasAlarma) /* Alarma parametrizada + cuenta regresiva parametrizada. */
 {
-    int ronda = 0;                  /* Contador de rondas de alarma (declarado al inicio del bloque). */
-    int destello = 0;               /* Contador de destellos rapidos por ronda. */
-    int seg = 0;                    /* Contador de segundos para la cuenta regresiva. */
+    int ronda = 0;                  /* Contador del ciclo externo de rondas (declarado al inicio). */
+    int destello = 0;               /* Contador del ciclo interno de 3 destellos rapidos. */
+    int seg = 0;                    /* Contador regresivo de segundos. */
 
     gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
-    aplicar_pulso_servo(0);         /* Mantiene el servo en 0 grados. */
+    moverMotor(0);                  /* Mantiene el servo en 0 grados. */
 
-    printf("[ALARMA] 3 fallos seguidos! Activando alarma (%d rondas x %d destellos rapidos)...\n", RONDAS_ALARMA, DESTELLOS_RONDA); /* Avisa alarma. */
+    printf("[ALARMA] 3 fallos seguidos! Activando alarma (%d rondas x %d destellos rapidos)...\n", rondasAlarma, DESTELLOS_RONDA); /* Avisa alarma. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
-    for (ronda = 1; ronda <= RONDAS_ALARMA; ronda++) { /* Ciclo externo: 3 rondas de alarma. */
-        printf("  [ALARMA] Ronda %d/%d: ", ronda, RONDAS_ALARMA); /* Muestra numero de ronda. */
+    for (ronda = 1; ronda <= rondasAlarma; ronda++) { /* Ciclo externo: "rondasAlarma" rondas. */
+        printf("  [ALARMA] Ronda %d/%d: ", ronda, rondasAlarma); /* Muestra numero de ronda. */
         fflush(stdout);             /* Imprime de inmediato. */
 
-        for (destello = 1; destello <= DESTELLOS_RONDA; destello++) { /* Ciclo interno: 3 destellos rapidos. */
-            gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo. */
-            printf("!");            /* Muestra marca de destello. */
+        for (destello = 1; destello <= DESTELLOS_RONDA; destello++) { /* Ciclo interno: 3 destellos rapidos por ronda. */
+            printf("!");            /* Marca visual en monitor serie. */
             fflush(stdout);         /* Imprime de inmediato. */
-            esperar_ms(PAUSA_ALARMA_MS); /* Espera pausa rapida encendido. */
-
-            gpio_set_level(PIN_LED_ROJO, 0); /* Apaga LED rojo. */
-            esperar_ms(PAUSA_ALARMA_MS); /* Espera pausa rapida apagado. */
-        }                           /* Fin del ciclo interno de destellos. */
+            parpadearRojo(1, PAUSA_ALARMA_MS); /* Usa parpadearRojo con pausa rapida para el destello. */
+        }                           /* Fin del ciclo interno. */
 
         printf("\n");               /* Salto de linea al terminar la ronda. */
         fflush(stdout);             /* Imprime de inmediato. */
-        esperar_ms(300);            /* Pausa entre rondas de alarma. */
-    }                               /* Fin del ciclo externo de rondas. */
+        esperar_ms(300);            /* Pausa breve entre rondas. */
+    }                               /* Fin del ciclo externo. */
 
-    printf("[BLOQUEO] Iniciando cuenta regresiva de bloqueo (%d a 1):\n", SEGUNDOS_BLOQUEO); /* Avisa cuenta regresiva. */
+    printf("[BLOQUEO] Iniciando cuenta regresiva de bloqueo (%d a 1):\n", segundosBloqueo); /* Avisa cuenta regresiva. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
-    for (seg = SEGUNDOS_BLOQUEO; seg >= 1; seg--) { /* Cuenta regresiva de 10 hasta 1. */
-        gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo. */
+    for (seg = segundosBloqueo; seg >= 1; seg--) { /* Cuenta regresiva desde segundosBloqueo hasta 1. */
+        gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo durante el segundo. */
         printf("[BLOQUEO] Restan %2d s...\n", seg); /* Muestra segundo restante. */
         fflush(stdout);             /* Fuerza impresion inmediata. */
         esperar_ms(500);            /* Mantiene encendido 500 ms. */
 
         gpio_set_level(PIN_LED_ROJO, 0); /* Apaga LED rojo para parpadear cada segundo. */
-        esperar_ms(500);            /* Pausa 500 ms completando el segundo. */
+        esperar_ms(500);            /* Completa 1 segundo por cada valor de la cuenta regresiva. */
     }                               /* Fin de cuenta regresiva. */
 
     gpio_set_level(PIN_LED_ROJO, 1); /* Deja el LED rojo encendido al terminar el bloqueo. */
-    printf("[BLOQUEO] Bloqueo finalizado. Cerradura lista nuevamente.\n\n"); /* Informa fin de bloqueo. */
+    printf("[BLOQUEO] Bloqueo finalizado. Cerradura lista nuevamente.\n\n"); /* Informa fin del bloqueo. */
     fflush(stdout);                 /* Imprime de inmediato. */
-}                                   /* Fin de bloquear_sistema. */
-
-/* ============================================================================
- * FUNCIONES AUXILIARES DE HARDWARE Y MOVIMIENTO CON SU FICHA
- * ============================================================================ */
+}                                   /* Fin de bloquear. */
 
 /*
  * Ficha de funcion: esperar_ms
- * Proposito : Pausa la tarea de FreeRTOS durante la cantidad indicada de milisegundos.
+ * Proposito : Pausa la tarea de FreeRTOS durante ms milisegundos.
  * Entradas  : int ms (milisegundos a esperar).
  * Salidas   : Ninguna (void).
  * Efectos   : Suspende la tarea actual si ms > 0.
@@ -300,12 +383,12 @@ static void esperar_ms(int ms)      /* Pausa en milisegundos usando vTaskDelay. 
 
 /*
  * Ficha de funcion: tiempo_ms
- * Proposito : Devuelve los milisegundos transcurridos desde que arranco la placa.
+ * Proposito : Devuelve los milisegundos transcurridos desde que arranco el ESP32.
  * Entradas  : Ninguna (void).
  * Salidas   : long (milisegundos transcurridos).
  * Efectos   : Lee el temporizador de alta resolucion de ESP-IDF.
  */
-static long tiempo_ms(void)         /* Obtiene tiempo transcurrido en milisegundos. */
+static long tiempo_ms(void)         /* Obtiene milisegundos transcurridos desde el encendido. */
 {
     return (long)(esp_timer_get_time() / 1000LL); /* Convierte microsegundos a milisegundos. */
 }                                   /* Fin de tiempo_ms. */
@@ -315,7 +398,7 @@ static long tiempo_ms(void)         /* Obtiene tiempo transcurrido en milisegund
  * Proposito : Configura los pines GPIO del LED verde y del LED rojo como salida y los apaga.
  * Entradas  : Ninguna (void).
  * Salidas   : Ninguna (void).
- * Efectos   : Inicializa PIN_LED_VERDE y PIN_LED_ROJO en nivel bajo (0).
+ * Efectos   : Inicializa PIN_LED_VERDE y PIN_LED_ROJO en 0.
  */
 static void iniciar_leds(void)      /* Configura pines de LEDs. */
 {
@@ -345,9 +428,9 @@ static void iniciar_boton(void)     /* Configura pin del boton. */
 
 /*
  * Ficha de funcion: leer_boton
- * Proposito : Lee el nivel logico del boton y normaliza su estado a 1 o 0.
+ * Proposito : Lee el nivel logico del boton y devuelve 1 si esta presionado o 0 si esta suelto.
  * Entradas  : Ninguna (void).
- * Salidas   : int (1 si esta presionado, 0 si no lo esta).
+ * Salidas   : int (1 presionado, 0 suelto).
  * Efectos   : Lee el estado digital de PIN_BOTON.
  */
 static int leer_boton(void)         /* Devuelve 1 si el boton esta presionado (nivel 1) o 0 si no. */
@@ -360,7 +443,7 @@ static int leer_boton(void)         /* Devuelve 1 si el boton esta presionado (n
 
 /*
  * Ficha de funcion: iniciar_servo
- * Proposito : Configura el temporizador y el canal PWM (LEDC) a 50 Hz para el servomotor.
+ * Proposito : Configura el temporizador y canal PWM (LEDC) a 50 Hz para el servomotor.
  * Entradas  : Ninguna (void).
  * Salidas   : Ninguna (void).
  * Efectos   : Prepara PIN_SERVO para recibir pulsos PWM.
@@ -388,40 +471,13 @@ static void iniciar_servo(void)     /* Configura PWM a 50 Hz para el servo. */
 }                                   /* Fin de iniciar_servo. */
 
 /*
- * Ficha de funcion: grados_a_us
- * Proposito : Convierte un angulo en grados (0 a 180) a ancho de pulso en microsegundos (500 a 2500).
- * Entradas  : int angulo (angulo deseado en grados).
- * Salidas   : int (pulso equivalente en microsegundos).
- * Efectos   : Ninguno (calculo matematico puro).
- */
-static int grados_a_us(int angulo)  /* Formula de conversion de grados a microsegundos. */
-{
-    return 500 + angulo * 2000 / 180; /* Multiplica antes de dividir para preservar precision. */
-}                                   /* Fin de grados_a_us. */
-
-/*
- * Ficha de funcion: aplicar_pulso_servo
- * Proposito : Envia el pulso PWM correspondiente al angulo indicado hacia el servomotor.
- * Entradas  : int angulo (angulo objetivo en grados).
- * Salidas   : Ninguna (void).
- * Efectos   : Actualiza el ciclo de trabajo PWM en PIN_SERVO.
- */
-static void aplicar_pulso_servo(int angulo) /* Aplica el pulso PWM para el angulo dado. */
-{
-    int pulso_us = grados_a_us(angulo); /* Calcula microsegundos para el angulo. */
-    uint32_t duty = (uint32_t)pulso_us * 16383U / 20000U; /* Convierte a escala de 14 bits. */
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty); /* Carga duty en canal. */
-    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0); /* Aplica cambio en pin. */
-}                                   /* Fin de aplicar_pulso_servo. */
-
-/*
- * Ficha de funcion: barrido_abrir_suave_con_barra
- * Proposito : Mueve el servo de 0 a 90 grados de 10 en 10 e imprime barra de '#' con porcentaje.
+ * Ficha de funcion: barridoAbrirSuaveConBarra
+ * Proposito : Mueve el servo de 0 a 90 grados de 10 en 10 usando moverMotor() e imprime barra con '#' y %.
  * Entradas  : Ninguna (void).
  * Salidas   : Ninguna (void).
  * Efectos   : Mueve el servo progresivamente e imprime en monitor serie con fflush(stdout).
  */
-static void barrido_abrir_suave_con_barra(void) /* Barrido de apertura con barra y porcentaje. */
+static void barridoAbrirSuaveConBarra(void) /* Barrido de apertura con barra y porcentaje. */
 {
     int angulo = 0;                 /* Angulo actual del ciclo externo. */
     int bloques = 0;                /* Cantidad de '#' a imprimir (angulo / 10). */
@@ -432,7 +488,7 @@ static void barrido_abrir_suave_con_barra(void) /* Barrido de apertura con barra
     fflush(stdout);                 /* Imprime de inmediato. */
 
     for (angulo = 0; angulo <= 90; angulo += PASO_GRADOS) { /* Recorre de 0 a 90 de 10 en 10. */
-        aplicar_pulso_servo(angulo); /* Mueve servo al angulo actual. */
+        moverMotor(angulo);         /* Mueve servo usando la funcion unificada moverMotor(). */
         bloques = angulo / 10;      /* Calcula cantidad de '#'. */
         porcentaje = angulo * 100 / 90; /* Calcula porcentaje de apertura. */
 
@@ -444,66 +500,25 @@ static void barrido_abrir_suave_con_barra(void) /* Barrido de apertura con barra
         fflush(stdout);             /* Fuerza salida inmediata. */
         esperar_ms(PAUSA_ABRIR_MS); /* Pausa corta entre pasos. */
     }                               /* Fin del ciclo externo. */
-}                                   /* Fin de barrido_abrir_suave_con_barra. */
+}                                   /* Fin de barridoAbrirSuaveConBarra. */
 
 /*
- * Ficha de funcion: barrido_cerrar_suave
- * Proposito : Mueve el servo de 90 a 0 grados de 10 en 10 con pausa mayor para cierre mas lento.
+ * Ficha de funcion: barridoCerrarSuave
+ * Proposito : Mueve el servo de 90 a 0 grados de 10 en 10 usando moverMotor() con cierre mas lento.
  * Entradas  : Ninguna (void).
  * Salidas   : Ninguna (void).
  * Efectos   : Mueve el servo de 90 a 0 grados e imprime cada paso en monitor serie.
  */
-static void barrido_cerrar_suave(void) /* Barrido de cierre suave mas lento. */
+static void barridoCerrarSuave(void) /* Barrido de cierre suave mas lento. */
 {
     int angulo = 90;                /* Angulo inicial del cierre. */
     printf("[SERVO] Cierre suave (90 -> 0 deg, pausa %d ms por paso)...\n", PAUSA_CERRAR_MS); /* Aviso cierre. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     for (angulo = 90; angulo >= 0; angulo -= PASO_GRADOS) { /* Retrocede de 90 a 0 de 10 en 10. */
-        aplicar_pulso_servo(angulo); /* Mueve servo al angulo actual. */
-        printf("  -> Angulo: %2d deg (%d us)\n", angulo, grados_a_us(angulo)); /* Muestra paso. */
+        moverMotor(angulo);         /* Mueve servo usando moverMotor(). */
+        printf("  -> Angulo: %2d deg (%d us)\n", angulo, pulsoDesdeAngulo(angulo)); /* Usa pulsoDesdeAngulo para mostrar us. */
         fflush(stdout);             /* Imprime de inmediato. */
         esperar_ms(PAUSA_CERRAR_MS); /* Pausa mayor para cierre mas lento. */
     }                               /* Fin del for. */
-}                                   /* Fin de barrido_cerrar_suave. */
-
-/*
- * Ficha de funcion: parpadear_verde_una_vez
- * Proposito : Realiza un parpadeo en el LED verde al iniciar la apertura.
- * Entradas  : Ninguna (void).
- * Salidas   : Ninguna (void).
- * Efectos   : Enciende y apaga PIN_LED_VERDE una vez con pausas de 250 ms.
- */
-static void parpadear_verde_una_vez(void) /* Un parpadeo del LED verde. */
-{
-    printf("[LED] Parpadeo 1 del LED VERDE al abrir...\n"); /* Avisa parpadeo. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-    gpio_set_level(PIN_LED_VERDE, 1); /* Enciende LED verde. */
-    esperar_ms(250);                /* Espera 250 ms. */
-    gpio_set_level(PIN_LED_VERDE, 0); /* Apaga LED verde. */
-    esperar_ms(250);                /* Espera 250 ms. */
-}                                   /* Fin de parpadear_verde_una_vez. */
-
-/*
- * Ficha de funcion: parpadear_rojo_dos_veces
- * Proposito : Realiza dos parpadeos en el LED rojo al iniciar el cierre.
- * Entradas  : Ninguna (void).
- * Salidas   : Ninguna (void).
- * Efectos   : Enciende y apaga PIN_LED_ROJO dos veces con pausas de 250 ms.
- */
-static void parpadear_rojo_dos_veces(void) /* Dos parpadeos del LED rojo. */
-{
-    printf("[LED] Parpadeo 1 del LED ROJO al cerrar...\n"); /* Avisa primer parpadeo. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-    gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo. */
-    esperar_ms(250);                /* Espera 250 ms. */
-    gpio_set_level(PIN_LED_ROJO, 0); /* Apaga LED rojo. */
-    esperar_ms(250);                /* Espera 250 ms. */
-
-    printf("[LED] Parpadeo 2 del LED ROJO al cerrar...\n"); /* Avisa segundo parpadeo. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-    gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo. */
-    esperar_ms(250);                /* Espera 250 ms. */
-    gpio_set_level(PIN_LED_ROJO, 0); /* Apaga LED rojo. */
-    esperar_ms(250);                /* Espera 250 ms. */
-}                                   /* Fin de parpadear_rojo_dos_veces. */
+}                                   /* Fin de barridoCerrarSuave. */
