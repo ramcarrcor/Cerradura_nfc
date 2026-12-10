@@ -1,6 +1,6 @@
 /* Archivo: main/main.c */
 /* Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova*/
-/* Descripcion: Mision 15 en ESP-IDF con struct Usuario y struct Registro, saludo por nombre, contador de accesos, fecha de alta y UID en bitacora. */
+/* Mision 16 en ESP-IDF: funciones con struct, bitacora con nombres y usuario con mas accesos. */
 
 #include <stdio.h>                  /* Permite usar printf(), snprintf(), fflush(stdout), strcmp() y strlen(). */
 #include <string.h>                 /* Habilita strcmp(), strlen() y memset() para cadenas y estructuras. */
@@ -14,7 +14,7 @@
 #define PIN_LED_VERDE GPIO_NUM_26   /* Pin GPIO del LED verde (indica puerta ABIERTA). */
 #define PIN_LED_ROJO  GPIO_NUM_27   /* Pin GPIO del LED rojo (indica puerta CERRADA / fallo / alarma / bloqueo). */
 #define PIN_SERVO     GPIO_NUM_13   /* Pin GPIO de senal PWM para el servomotor (evita conflicto con SCK=18). */
-#define PIN_BOTON     GPIO_NUM_4   /* Pin GPIO del boton (activo en nivel alto: 1 = presionado, 0 = suelto). */
+#define PIN_BOTON     GPIO_NUM_4   /* Pin GPIO del boton (activo en nivel alto: 1 = presionado, 0 = suelto; evita conflicto con LED rojo=27). */
 
 #define PIN_RC522_SCK  GPIO_NUM_18  /* Pin SPI SCK conectado al lector RC522. */
 #define PIN_RC522_MOSI GPIO_NUM_23  /* Pin SPI MOSI conectado al lector RC522. */
@@ -65,21 +65,21 @@
 #define PAUSA_CERRAR_MS    90       /* Pausa por paso al cerrar (90 -> 0 deg), mas lenta que al abrir. */
 
 /* ============================================================================
- * ESTRUCTURAS DE DATOS (MISION 15)
+ * ESTRUCTURAS DE DATOS (MISION 15 / MISION 16)
  * ============================================================================ */
 
 /* Estructura que agrupa los datos de cada usuario autorizado de la cerradura. */
 struct Usuario {                    /* Inicio de definicion de struct Usuario. */
     char uid[TAM_UID];              /* Identificador unico de tarjeta NFC en mayusculas. */
-    char nombre[TAM_NOMBRE];        /* Nombre visible del usuario para saludar al abrir. */
+    char nombre[TAM_NOMBRE];        /* Nombre visible del usuario para saludar y mostrar en bitacora. */
     int accesos;                    /* Numero acumulado de accesos exitosos de este usuario. */
     int es_admin;                   /* Indica si el usuario es administrador (1 = si, 0 = no). */
-    char fecha_alta[TAM_FECHA];     /* Reto opcional: fecha de alta del usuario (ej. "2026-12-08"). */
+    char fecha_alta[TAM_FECHA];     /* Fecha de alta del usuario (ej. "2026-12-08"). */
 };                                  /* Fin de struct Usuario (lleva punto y coma obligatorio). */
 
-/* Estructura que agrupa los datos de cada intento registrado en la bitacora. */
+/* Estructura que agrupa los datos de cada evento registrado en la bitacora. */
 struct Registro {                   /* Inicio de definicion de struct Registro. */
-    long hora_ms;                   /* Marca de tiempo en milisegundos al ocurrir el intento. */
+    long hora_ms;                   /* Marca de tiempo en milisegundos al ocurrir el evento. */
     char uid[TAM_UID];              /* UID de tarjeta usado o etiqueta de origen ("BOTON"). */
     int resultado;                  /* Resultado del intento: 1 = EXITO, 0 = FALLO. */
 };                                  /* Fin de struct Registro (lleva punto y coma obligatorio). */
@@ -87,14 +87,17 @@ struct Registro {                   /* Inicio de definicion de struct Registro. 
 /* ============================================================================
  * PROTOTIPOS DE FUNCIONES (ANTES DE app_main)
  * ============================================================================ */
-static void mostrarLetreroInicial(void);               /* Prototipo: muestra letrero inicial y prepara hardware. */
+static void mostrarLetreroInicial(struct Usuario usuarios[], int totalUsuarios); /* Prototipo: inicializa hardware y lista usuarios al arrancar. */
 static void aMayusculas(char cadena[]);                /* Prototipo: convierte letras minusculas a mayusculas usando 'a' - 'A'. */
 static int leer_tarjeta(char uid[], int tamMax);       /* Prototipo: lee UID de tarjeta RC522 en mayusculas; devuelve 1 si hay o 0 si no. */
-static int buscarUsuarioPorUid(const char uid[], struct Usuario usuarios[], int totalUsuarios); /* Prototipo: devuelve indice en usuarios[] o -1. */
+static int buscarUsuario(const char uid[], struct Usuario usuarios[], int totalUsuarios); /* Prototipo: devuelve indice en usuarios[] o -1. */
+static void mostrarUsuario(struct Usuario u);          /* Prototipo: recibe un struct Usuario (por copia) y muestra sus datos. */
+static void mostrarUsuarios(struct Usuario usuarios[], int totalUsuarios); /* Prototipo: recorre y muestra todos los usuarios activos. */
+static void mostrarUsuarioMasAccesos(struct Usuario usuarios[], int totalUsuarios); /* Prototipo reto: muestra usuario con mas accesos. */
 static int esperarTarjetaOBoton(char uid[], int tamMax); /* Prototipo: revisa si hay tarjeta; si no, espera y lee el boton. */
 static int contarPulsos(int ventanaMs);                /* Prototipo: cuenta pulsos en ventanaMs y devuelve el total. */
-static void registrarIntento(struct Registro bitacora[], int totalIntentos, long horaMs, const char uid[], int resultado); /* Prototipo: guarda struct Registro en totalIntentos % 10. */
-static void mostrarBitacora(struct Registro bitacora[], int totalIntentos, int totalExitos); /* Prototipo: muestra ultimos 10 registros con UID y total de exitos. */
+static void registrarEvento(struct Registro bitacora[], int totalIntentos, long horaMs, const char uid[], int resultado); /* Prototipo: guarda struct Registro en bitacora[totalIntentos % 10]. */
+static void mostrarBitacora(struct Registro bitacora[], int totalIntentos, int totalExitos, struct Usuario usuarios[], int totalUsuarios); /* Prototipo: muestra nombres via buscarUsuario(). */
 static void abrirPuerta(int segundosAbierta, struct Usuario *usuario); /* Prototipo: saluda por nombre, suma acceso, abre y cierra. */
 static void negarAcceso(int pulsosRecibidos);          /* Prototipo: suma fallo por boton y dispara bloquear() al 3er fallo seguido. */
 static void bloquear(int segundosBloqueo, int rondasAlarma); /* Prototipo: da rondasAlarma de 3 destellos y cuenta regresiva segundosBloqueo..1. */
@@ -107,7 +110,7 @@ static void parpadearVerde(int veces, int ms);         /* Prototipo: parpadea el
 
 static void esperar_ms(int ms);                        /* Prototipo auxiliar: pausa la tarea ms milisegundos. */
 static long tiempo_ms(void);                           /* Prototipo auxiliar: devuelve milisegundos desde el encendido. */
-static void iniciar_leds(void);                        /* Prototipo auxiliar: configura pines de LEDs. */
+static void iniciar_leds(void);                        /* Prototipo auxiliar: configura pines de LEDs (verde=26, rojo=27). */
 static void iniciar_boton(void);                       /* Prototipo auxiliar: configura pin de boton con pull-down. */
 static int leer_boton(void);                           /* Prototipo auxiliar: lee boton (1 presionado, 0 suelto). */
 static void iniciar_servo(void);                       /* Prototipo auxiliar: configura canal PWM a 50 Hz. */
@@ -131,16 +134,16 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
     /* --- Declaracion de variables y arreglos al inicio de app_main (regla C89) --- */
     char uid[TAM_UID];              /* Cadena para guardar el UID leido de la tarjeta NFC. */
 
-    struct Usuario usuarios[MAX_USUARIOS] = { /* Arreglo de usuarios con UID, nombre, accesos, es_admin y fecha_alta. */
+    struct Usuario usuarios[MAX_USUARIOS] = { /* Arreglo de usuarios registrados con UID, nombre, accesos, es_admin y fecha_alta. */
         { "73A653F6", "Llop", 0, 1, "2026-12-08" }, /* Usuario principal autorizado con tarjeta 73A653F6 (admin). */
-        { "8804B1ED", "Ana",  0, 0, "2026-12-09" }, /* Usuario secundario de ejemplo. */
-        { "C3CE28DD", "Luis", 0, 0, "2026-12-10" }, /* Usuario secundario de ejemplo. */
+        { "8804B1ED", "Ana",  0, 0, "2026-12-09" }, /* Usuario secundario autorizado con tarjeta 8804B1ED. */
+        { "C3CE28DD", "Luis", 0, 0, "2026-12-10" }, /* Usuario secundario autorizado con tarjeta C3CE28DD. */
         { "", "", 0, 0, "" },       /* Espacio reservado 4. */
         { "", "", 0, 0, "" }        /* Espacio reservado 5. */
     };                              /* Fin de inicializacion de usuarios[]. */
     int total_usuarios = 3;         /* Cantidad de usuarios activos en usuarios[]. */
 
-    struct Registro bitacora[MAX_BITACORA]; /* Arreglo circular de registros con hora_ms, uid y resultado. */
+    struct Registro bitacora[MAX_BITACORA]; /* Arreglo circular de eventos con hora_ms, uid y resultado. */
     int total_intentos = 0;         /* Cantidad total de intentos registrados en la cerradura. */
     int total_exitos = 0;           /* Total acumulado de intentos exitosos. */
 
@@ -150,7 +153,7 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
     long hora_intento = 0;          /* Marca de tiempo en ms tomada al iniciar el intento. */
 
     memset(bitacora, 0, sizeof(bitacora)); /* Limpia el arreglo de bitacora antes de iniciar. */
-    mostrarLetreroInicial();        /* 1. Muestra letrero e inicializa LEDs, boton, servo y lector RC522. */
+    mostrarLetreroInicial(usuarios, total_usuarios); /* 1. Inicializa hardware y lista los usuarios al arrancar. */
 
     while (1) {                     /* 2. Bucle infinito: la cerradura nunca se apaga. */
         uid[0] = '\0';              /* Limpia la cadena uid asegurando terminador nulo '\0'. */
@@ -167,16 +170,16 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
             printf("[NFC] Tarjeta detectada -> UID: %s | Longitud: %u caracteres\n", uid, (unsigned int)strlen(uid)); /* Muestra UID y longitud. */
             fflush(stdout);         /* Imprime de inmediato. */
 
-            idx_usuario = buscarUsuarioPorUid(uid, usuarios, total_usuarios); /* 8. Busca el UID en usuarios[]. */
+            idx_usuario = buscarUsuario(uid, usuarios, total_usuarios); /* 8. Busca el UID en usuarios[] con buscarUsuario(). */
             if (idx_usuario >= 0) { /* 9. Si el UID pertenece a un usuario registrado: */
-                registrarIntento(bitacora, total_intentos, hora_intento, uid, 1); /* Registra exito (1) con el UID en bitacora. */
+                registrarEvento(bitacora, total_intentos, hora_intento, uid, 1); /* Registra exito (1) con el UID en bitacora. */
                 total_intentos++;   /* Incrementa total de intentos. */
                 total_exitos++;     /* Incrementa total de intentos exitosos. */
                 abrirPuerta(SEGUNDOS_ABIERTA, &usuarios[idx_usuario]); /* Saluda por nombre, suma acceso, abre y cierra. */
             } else {                /* 10. Si la tarjeta es desconocida: registra 1 fallo e inicia bloqueo temporal directo. */
                 printf("[NFC] Tarjeta DESCONOCIDA (%s). Registrando 1 fallo e iniciando bloqueo temporal...\n", uid); /* Informa fallo e inicio de bloqueo. */
                 fflush(stdout);     /* Imprime de inmediato. */
-                registrarIntento(bitacora, total_intentos, hora_intento, uid, 0); /* Registra 1 solo fallo (0) con el UID leido. */
+                registrarEvento(bitacora, total_intentos, hora_intento, uid, 0); /* Registra 1 solo fallo (0) con el UID leido. */
                 total_intentos++;   /* Incrementa total de intentos en 1. */
                 gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
                 gpio_set_level(PIN_LED_ROJO, 1); /* Mantiene LED rojo encendido. */
@@ -187,17 +190,18 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
         } else {                    /* 11. Si no hubo tarjeta, se evaluo la pulsacion inicial del boton: */
             pulsos_intento = contarPulsos(VENTANA_CLAVE_MS); /* 12. Cuenta pulsaciones restantes en la ventana de 3 s. */
 
-            if (pulsos_intento == PULSOS_BITACORA) { /* 13. Con 5 pulsos muestra la bitacora sin contar fallo: */
+            if (pulsos_intento == PULSOS_BITACORA) { /* 13. Con 5 pulsos muestra la bitacora y el usuario con mas accesos sin contar fallo: */
                 printf("[COMANDO] %d pulsos detectados: mostrando bitacora.\n", PULSOS_BITACORA); /* Informa comando de bitacora. */
                 fflush(stdout);     /* Imprime de inmediato. */
-                mostrarBitacora(bitacora, total_intentos, total_exitos); /* Muestra bitacora con UID y total de exitos. */
+                mostrarBitacora(bitacora, total_intentos, total_exitos, usuarios, total_usuarios); /* Muestra bitacora con nombres y total de exitos. */
+                mostrarUsuarioMasAccesos(usuarios, total_usuarios); /* Reto opcional: muestra al usuario con mas accesos. */
             } else if (pulsos_intento == CLAVE_PULSOS) { /* 14. Con 3 pulsos abre la puerta: */
-                registrarIntento(bitacora, total_intentos, hora_intento, "BOTON", 1); /* Registra exito por boton. */
+                registrarEvento(bitacora, total_intentos, hora_intento, "BOTON", 1); /* Registra exito por boton. */
                 total_intentos++;   /* Incrementa total de intentos. */
                 total_exitos++;     /* Incrementa total de intentos exitosos. */
                 abrirPuerta(SEGUNDOS_ABIERTA, NULL); /* Abre suavemente sin usuario NFC asociado. */
             } else {                /* 15. Con otro numero de pulsos (ej. 2 o 4) cuenta fallo: */
-                registrarIntento(bitacora, total_intentos, hora_intento, "BOTON", 0); /* Registra fallo por boton. */
+                registrarEvento(bitacora, total_intentos, hora_intento, "BOTON", 0); /* Registra fallo por boton. */
                 total_intentos++;   /* Incrementa total de intentos. */
                 negarAcceso(pulsos_intento); /* Suma fallo consecutivo y bloquea al 3er fallo seguido. */
             }                       /* Fin del condicional de pulsos. */
@@ -206,7 +210,196 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
 }                                   /* Fin de app_main. */
 
 /* ============================================================================
- * FUNCIONES DE USUARIOS, CADENAS, NFC Y BITACORA (MISION 15)
+ * FUNCIONES CON STRUCT (MISION 16)
+ * ============================================================================ */
+
+/*
+ * Ficha de funcion: buscarUsuario
+ * Proposito : Busca un UID normalizado dentro del arreglo de struct Usuario usando strcmp.
+ * Entradas  : const char uid[], struct Usuario usuarios[], int totalUsuarios.
+ * Salidas   : int (indice del usuario en usuarios[] si coincide; -1 si no existe).
+ * Efectos   : Ninguno (solo consulta y compara cadenas).
+ */
+static int buscarUsuario(const char uid[], struct Usuario usuarios[], int totalUsuarios) /* Devuelve la posicion del usuario o -1. */
+{
+    int i = 0;                      /* Indice del arreglo de usuarios (declarado al inicio). */
+    char uid_usuario[TAM_UID];      /* Copia temporal para comparar en mayusculas. */
+
+    if (uid == NULL || usuarios == NULL) { /* Protege contra punteros nulos. */
+        return -1;                  /* Devuelve -1 si faltan datos validos. */
+    }                               /* Fin de validacion de punteros. */
+
+    for (i = 0; i < totalUsuarios; i++) { /* Revisa cada usuario registrado. */
+        if (usuarios[i].uid[0] != '\0') { /* Verifica que el usuario tenga UID cargado. */
+            snprintf(uid_usuario, TAM_UID, "%s", usuarios[i].uid); /* Copia el UID del usuario. */
+            aMayusculas(uid_usuario); /* Normaliza a mayusculas. */
+            if (strcmp(uid, uid_usuario) == 0) { /* Compara cadenas con strcmp. */
+                return i;           /* Devuelve el indice encontrado en usuarios[]. */
+            }                       /* Fin de coincidencia. */
+        }                           /* Fin de comprobacion de UID no vacio. */
+    }                               /* Fin del bucle de busqueda. */
+
+    return -1;                      /* Devuelve -1 si el UID no corresponde a ningun usuario. */
+}                                   /* Fin de buscarUsuario. */
+
+/*
+ * Ficha de funcion: mostrarUsuario
+ * Proposito : Recibe un struct Usuario por valor (copia) e imprime sus campos principales.
+ * Entradas  : struct Usuario u (copia de la estructura de usuario a imprimir).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Escribe en stdout una linea con nombre, UID, rol, accesos y fecha de alta.
+ */
+static void mostrarUsuario(struct Usuario u) /* Recibe un struct Usuario (por copia) y lo imprime. */
+{
+    printf("  - Nombre: %-8s | UID: %s | Rol: %-7s | Accesos: %d | Alta: %s\n",
+           u.nombre,
+           u.uid,
+           (u.es_admin == 1) ? "ADMIN" : "USUARIO",
+           u.accesos,
+           u.fecha_alta);           /* Imprime los campos de la copia recibida usando el operador punto. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+}                                   /* Fin de mostrarUsuario. */
+
+/*
+ * Ficha de funcion: mostrarUsuarios
+ * Proposito : Recorre el arreglo de struct Usuario y muestra cada usuario activo llamando a mostrarUsuario().
+ * Entradas  : struct Usuario usuarios[], int totalUsuarios.
+ * Salidas   : Ninguna (void).
+ * Efectos   : Imprime el listado completo de usuarios registrados en stdout.
+ */
+static void mostrarUsuarios(struct Usuario usuarios[], int totalUsuarios) /* Recorre la lista de usuarios y los muestra. */
+{
+    int i = 0;                      /* Contador de usuarios (declarado al inicio). */
+
+    printf("\n=== USUARIOS REGISTRADOS (%d) ===\n", totalUsuarios); /* Encabezado del listado. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    for (i = 0; i < totalUsuarios; i++) { /* Recorre el arreglo de usuarios. */
+        if (usuarios[i].uid[0] != '\0') { /* Solo muestra entradas activas con UID. */
+            mostrarUsuario(usuarios[i]); /* Pasa una copia del struct Usuario a mostrarUsuario(). */
+        }                           /* Fin de comprobacion de usuario activo. */
+    }                               /* Fin del ciclo. */
+
+    printf("=================================\n\n"); /* Cierre del listado. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+}                                   /* Fin de mostrarUsuarios. */
+
+/*
+ * Ficha de funcion: mostrarUsuarioMasAccesos
+ * Proposito : Busca y muestra al usuario con mayor numero de accesos registrados.
+ * Entradas  : struct Usuario usuarios[], int totalUsuarios.
+ * Salidas   : Ninguna (void).
+ * Efectos   : Imprime en stdout el usuario con mas accesos (si hay al menos 1 acceso registrado).
+ */
+static void mostrarUsuarioMasAccesos(struct Usuario usuarios[], int totalUsuarios) /* Reto opcional: usuario con mas accesos. */
+{
+    int i = 0;                      /* Indice para recorrer usuarios[] (declarado al inicio). */
+    int idx_max = -1;               /* Indice del usuario con mayor cantidad de accesos. */
+    int max_accesos = 0;            /* Mayor cantidad de accesos encontrada hasta el momento. */
+
+    for (i = 0; i < totalUsuarios; i++) { /* Recorre usuarios activos. */
+        if (usuarios[i].uid[0] != '\0' && usuarios[i].accesos > max_accesos) { /* Si supera el maximo actual: */
+            max_accesos = usuarios[i].accesos; /* Actualiza maximo de accesos. */
+            idx_max = i;            /* Guarda el indice del usuario lider. */
+        }                           /* Fin de comparacion. */
+    }                               /* Fin del bucle. */
+
+    if (idx_max >= 0) {             /* Si algun usuario tiene accesos mayores a 0: */
+        printf("[RANKING] Usuario con mas accesos: %s (%d accesos)\n\n",
+               usuarios[idx_max].nombre,
+               usuarios[idx_max].accesos); /* Muestra nombre y total de accesos del lider. */
+    } else {                        /* Si nadie ha entrado aun: */
+        printf("[RANKING] Usuario con mas accesos: ninguno todavia (0 accesos).\n\n"); /* Avisa que aun no hay accesos. */
+    }                               /* Fin de impresion de ranking. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+}                                   /* Fin de mostrarUsuarioMasAccesos. */
+
+/*
+ * Ficha de funcion: registrarEvento
+ * Proposito : Guarda un struct Registro con hora_ms, uid y resultado en bitacora[totalIntentos % MAX_BITACORA].
+ * Entradas  : struct Registro bitacora[], int totalIntentos, long horaMs, const char uid[], int resultado.
+ * Salidas   : Ninguna (void).
+ * Efectos   : Modifica directamente el elemento en totalIntentos % MAX_BITACORA de bitacora[].
+ */
+static void registrarEvento(struct Registro bitacora[], int totalIntentos, long horaMs, const char uid[], int resultado) /* Guarda un struct Registro en la bitacora. */
+{
+    int indice = totalIntentos % MAX_BITACORA; /* Calcula indice circular entre 0 y 9; sobrescribe el mas viejo. */
+
+    bitacora[indice].hora_ms = horaMs; /* Guarda la hora en ms del evento. */
+    if (uid != NULL) {              /* Si se proporciono UID o etiqueta de origen: */
+        snprintf(bitacora[indice].uid, TAM_UID, "%s", uid); /* Copia el UID de forma segura en el registro. */
+    } else {                        /* Si el puntero uid es NULL: */
+        snprintf(bitacora[indice].uid, TAM_UID, "N/A"); /* Guarda "N/A" por seguridad. */
+    }                               /* Fin de asignacion de UID. */
+    bitacora[indice].resultado = resultado; /* Guarda 1 (EXITO) o 0 (FALLO). */
+
+    printf("[BITACORA] Guardado en indice %d -> UID: %s (total registrados: %d).\n", indice, bitacora[indice].uid, totalIntentos + 1); /* Confirma registro. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+}                                   /* Fin de registrarEvento. */
+
+/*
+ * Ficha de funcion: mostrarBitacora
+ * Proposito : Imprime en orden cronologico los ultimos 10 eventos mostrando el nombre del usuario cuando lo encuentra via buscarUsuario().
+ * Entradas  : struct Registro bitacora[], int totalIntentos, int totalExitos, struct Usuario usuarios[], int totalUsuarios.
+ * Salidas   : Ninguna (void).
+ * Efectos   : Escribe el listado de la bitacora con nombres y el total de exitos en stdout.
+ */
+static void mostrarBitacora(struct Registro bitacora[], int totalIntentos, int totalExitos, struct Usuario usuarios[], int totalUsuarios) /* Muestra nombres en bitacora reutilizando buscarUsuario(). */
+{
+    int cantidad_a_mostrar = 0;     /* Cantidad de registros validos a imprimir (maximo 10). */
+    int indice_mas_viejo = 0;       /* Indice inicial del elemento mas antiguo dentro de la ventana de 10. */
+    int k = 0;                      /* Contador de pasos del ciclo (0 hasta cantidad_a_mostrar - 1). */
+    int idx_actual = 0;             /* Indice real dentro de bitacora[] de tamano 10. */
+    int idx_usuario = -1;           /* Resultado de buscarUsuario() para el UID del registro. */
+
+    printf("\n=== BITACORA DE INTENTOS (ULTIMOS %d) ===\n", MAX_BITACORA); /* Encabezado. */
+    printf("Total de intentos exitosos: %d\n", totalExitos); /* Total acumulado de exitos. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    if (totalIntentos <= 0) {       /* Si no hay intentos registrados aun: */
+        printf("  (Sin intentos registrados todavia)\n"); /* Avisa bitacora vacia. */
+        printf("=========================================\n\n"); /* Cierre. */
+        fflush(stdout);             /* Imprime de inmediato. */
+        return;                     /* Sale de mostrarBitacora. */
+    }                               /* Fin del caso vacio. */
+
+    if (totalIntentos < MAX_BITACORA) { /* Si hay menos de 10 intentos: */
+        cantidad_a_mostrar = totalIntentos; /* Muestra todos los existentes. */
+        indice_mas_viejo = 0;       /* Empieza desde el indice 0. */
+    } else {                        /* Si ya hubo 10 o mas intentos (por ejemplo 12): */
+        cantidad_a_mostrar = MAX_BITACORA; /* Muestra los ultimos 10. */
+        indice_mas_viejo = totalIntentos % MAX_BITACORA; /* El mas viejo de los ultimos 10 es el proximo a sobrescribirse. */
+    }                               /* Fin del calculo de rango. */
+
+    for (k = 0; k < cantidad_a_mostrar; k++) { /* Recorre en orden cronologico del mas viejo al mas reciente. */
+        idx_actual = (indice_mas_viejo + k) % MAX_BITACORA; /* Avanza circularmente en 0..9. */
+        idx_usuario = buscarUsuario(bitacora[idx_actual].uid, usuarios, totalUsuarios); /* Reutiliza buscarUsuario() para localizar al usuario. */
+
+        printf("  #%d [slot %d] ", k + 1, idx_actual); /* Muestra posicion en lista y slot. */
+        imprimirHora(bitacora[idx_actual].hora_ms); /* Imprime hora [hh:mm:ss] desde el struct Registro. */
+
+        if (idx_usuario >= 0) {     /* Si se encontro el usuario en usuarios[]: */
+            printf(" | Usuario: %s", usuarios[idx_usuario].nombre); /* Imprime el nombre del usuario en vez del UID. */
+        } else if (strcmp(bitacora[idx_actual].uid, "BOTON") == 0) { /* Si el evento fue por boton: */
+            printf(" | Usuario: Boton"); /* Etiqueta amigable para eventos de boton. */
+        } else {                    /* Si es un UID desconocido no registrado: */
+            printf(" | UID desconocido: %s", bitacora[idx_actual].uid); /* Muestra el UID cuando no corresponde a un usuario conocido. */
+        }                           /* Fin de seleccion de etiqueta/nombre. */
+
+        if (bitacora[idx_actual].resultado == 1) { /* Si el resultado fue exito (1): */
+            printf(" -> EXITO\n");  /* Indica exito. */
+        } else {                    /* Si el resultado fue fallo (0): */
+            printf(" -> FALLO\n");   /* Indica fallo. */
+        }                           /* Fin del condicional de resultado. */
+        fflush(stdout);             /* Imprime cada fila al instante. */
+    }                               /* Fin del ciclo. */
+
+    printf("=========================================\n\n"); /* Cierre de bitacora. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+}                                   /* Fin de mostrarBitacora. */
+
+/* ============================================================================
+ * FUNCIONES DE CADENAS, NFC, CONTROL, SERVO, LEDS Y HARDWARE
  * ============================================================================ */
 
 /*
@@ -232,31 +425,6 @@ static void aMayusculas(char cadena[]) /* Normaliza minusculas a mayusculas usan
         i++;                        /* Avanza al siguiente caracter. */
     }                               /* Fin del bucle while. */
 }                                   /* Fin de aMayusculas. */
-
-/*
- * Ficha de funcion: buscarUsuarioPorUid
- * Proposito : Busca un UID normalizado dentro del arreglo de struct Usuario usando strcmp.
- * Entradas  : const char uid[], struct Usuario usuarios[], int totalUsuarios.
- * Salidas   : int (indice del usuario en usuarios[] si coincide; -1 si no existe).
- * Efectos   : Ninguno (solo consulta y compara cadenas).
- */
-static int buscarUsuarioPorUid(const char uid[], struct Usuario usuarios[], int totalUsuarios) /* Busca UID en usuarios[] y devuelve su indice o -1. */
-{
-    int i = 0;                      /* Indice del arreglo de usuarios (declarado al inicio). */
-    char uid_usuario[TAM_UID];      /* Copia temporal para comparar en mayusculas. */
-
-    for (i = 0; i < totalUsuarios; i++) { /* Revisa cada usuario registrado. */
-        if (usuarios[i].uid[0] != '\0') { /* Verifica que el usuario tenga UID cargado. */
-            snprintf(uid_usuario, TAM_UID, "%s", usuarios[i].uid); /* Copia el UID del usuario. */
-            aMayusculas(uid_usuario); /* Normaliza a mayusculas. */
-            if (strcmp(uid, uid_usuario) == 0) { /* Compara cadenas con strcmp. */
-                return i;           /* Devuelve el indice encontrado en usuarios[]. */
-            }                       /* Fin de coincidencia. */
-        }                           /* Fin de comprobacion de UID no vacio. */
-    }                               /* Fin del bucle de busqueda. */
-
-    return -1;                      /* Devuelve -1 si el UID no corresponde a ningun usuario. */
-}                                   /* Fin de buscarUsuarioPorUid. */
 
 /*
  * Ficha de funcion: esperarTarjetaOBoton
@@ -290,83 +458,6 @@ static int esperarTarjetaOBoton(char uid[], int tamMax) /* Revisa tarjeta primer
         esperar_ms(40);             /* Pausa breve entre sondeos de tarjeta y boton. */
     }                               /* Fin de while (1). */
 }                                   /* Fin de esperarTarjetaOBoton. */
-
-/*
- * Ficha de funcion: registrarIntento
- * Proposito : Guarda un struct Registro con hora_ms, uid y resultado en bitacora[totalIntentos % MAX_BITACORA].
- * Entradas  : struct Registro bitacora[], int totalIntentos, long horaMs, const char uid[], int resultado.
- * Salidas   : Ninguna (void).
- * Efectos   : Modifica directamente el elemento en totalIntentos % MAX_BITACORA de bitacora[].
- */
-static void registrarIntento(struct Registro bitacora[], int totalIntentos, long horaMs, const char uid[], int resultado) /* Guarda struct Registro en bitacora circular. */
-{
-    int indice = totalIntentos % MAX_BITACORA; /* Calcula indice circular entre 0 y 9; sobrescribe el mas viejo. */
-
-    bitacora[indice].hora_ms = horaMs; /* Guarda la hora en ms del intento. */
-    if (uid != NULL) {              /* Si se proporciono UID o etiqueta de origen: */
-        snprintf(bitacora[indice].uid, TAM_UID, "%s", uid); /* Copia el UID de forma segura en el registro. */
-    } else {                        /* Si el puntero uid es NULL: */
-        snprintf(bitacora[indice].uid, TAM_UID, "N/A"); /* Guarda "N/A" por seguridad. */
-    }                               /* Fin de asignacion de UID. */
-    bitacora[indice].resultado = resultado; /* Guarda 1 (EXITO) o 0 (FALLO). */
-
-    printf("[BITACORA] Guardado en indice %d -> UID: %s (total registrados: %d).\n", indice, bitacora[indice].uid, totalIntentos + 1); /* Confirma registro. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-}                                   /* Fin de registrarIntento. */
-
-/*
- * Ficha de funcion: mostrarBitacora
- * Proposito : Imprime en orden cronologico los ultimos 10 struct Registro guardados (hora, UID y resultado) y el total de exitos.
- * Entradas  : struct Registro bitacora[], int totalIntentos, int totalExitos.
- * Salidas   : Ninguna (void).
- * Efectos   : Escribe el listado de la bitacora y el total de exitos en stdout con fflush(stdout).
- */
-static void mostrarBitacora(struct Registro bitacora[], int totalIntentos, int totalExitos) /* Muestra ultimos 10 registros con UID y total de exitos. */
-{
-    int cantidad_a_mostrar = 0;     /* Cantidad de registros validos a imprimir (maximo 10). */
-    int indice_mas_viejo = 0;       /* Indice inicial del elemento mas antiguo dentro de la ventana de 10. */
-    int k = 0;                      /* Contador de pasos del ciclo (0 hasta cantidad_a_mostrar - 1). */
-    int idx_actual = 0;             /* Indice real dentro de bitacora[] de tamano 10. */
-
-    printf("\n=== BITACORA DE INTENTOS (ULTIMOS %d) ===\n", MAX_BITACORA); /* Encabezado. */
-    printf("Total de intentos exitosos: %d\n", totalExitos); /* Total acumulado de exitos. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-
-    if (totalIntentos <= 0) {       /* Si no hay intentos registrados aun: */
-        printf("  (Sin intentos registrados todavia)\n"); /* Avisa bitacora vacia. */
-        printf("=========================================\n\n"); /* Cierre. */
-        fflush(stdout);             /* Imprime de inmediato. */
-        return;                     /* Sale de mostrarBitacora. */
-    }                               /* Fin del caso vacio. */
-
-    if (totalIntentos < MAX_BITACORA) { /* Si hay menos de 10 intentos: */
-        cantidad_a_mostrar = totalIntentos; /* Muestra todos los existentes. */
-        indice_mas_viejo = 0;       /* Empieza desde el indice 0. */
-    } else {                        /* Si ya hubo 10 o mas intentos (por ejemplo 12): */
-        cantidad_a_mostrar = MAX_BITACORA; /* Muestra los ultimos 10. */
-        indice_mas_viejo = totalIntentos % MAX_BITACORA; /* El mas viejo de los ultimos 10 es el proximo a sobrescribirse. */
-    }                               /* Fin del calculo de rango. */
-
-    for (k = 0; k < cantidad_a_mostrar; k++) { /* Recorre en orden cronologico del mas viejo al mas reciente. */
-        idx_actual = (indice_mas_viejo + k) % MAX_BITACORA; /* Avanza circularmente en 0..9. */
-        printf("  #%d [slot %d] ", k + 1, idx_actual); /* Muestra posicion en lista y slot. */
-        imprimirHora(bitacora[idx_actual].hora_ms); /* Imprime hora [hh:mm:ss] desde el struct Registro. */
-        printf(" | UID: %s", bitacora[idx_actual].uid); /* Imprime el UID guardado en el struct Registro. */
-        if (bitacora[idx_actual].resultado == 1) { /* Si el resultado fue exito (1): */
-            printf(" -> EXITO\n");  /* Indica exito. */
-        } else {                    /* Si el resultado fue fallo (0): */
-            printf(" -> FALLO\n");   /* Indica fallo. */
-        }                           /* Fin del condicional de resultado. */
-        fflush(stdout);             /* Imprime cada fila al instante. */
-    }                               /* Fin del ciclo. */
-
-    printf("=========================================\n\n"); /* Cierre de bitacora. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-}                                   /* Fin de mostrarBitacora. */
-
-/* ============================================================================
- * FUNCIONES DE CONTROL, SERVO, LEDS Y HARDWARE
- * ============================================================================ */
 
 /*
  * Ficha de funcion: pulsoDesdeAngulo
@@ -489,22 +580,24 @@ static void imprimirHora(long ms)   /* Formatea "ms" en [hh:mm:ss] y lo imprime.
 
 /*
  * Ficha de funcion: mostrarLetreroInicial
- * Proposito : Imprime el letrero de la mision, inicializa LEDs, boton, servo y lector RC522, y deja cerrada en 0 deg.
- * Entradas  : Ninguna (void).
+ * Proposito : Imprime el letrero de la mision, inicializa LEDs, boton, servo y lector RC522, lista usuarios y deja cerrada en 0 deg.
+ * Entradas  : struct Usuario usuarios[], int totalUsuarios.
  * Salidas   : Ninguna (void).
- * Efectos   : Reinicia g_fallos_seguidos, configura perifericos y enciende el LED rojo.
+ * Efectos   : Reinicia g_fallos_seguidos, configura perifericos, muestra usuarios y enciende el LED rojo.
  */
-static void mostrarLetreroInicial(void) /* Inicializa hardware y muestra letrero inicial. */
+static void mostrarLetreroInicial(struct Usuario usuarios[], int totalUsuarios) /* Inicializa hardware, muestra letrero y lista usuarios. */
 {
     g_fallos_seguidos = 0;          /* Reinicia contador de fallos consecutivos al arrancar. */
 
-    printf("=== CERRADURA NFC - MISION 15 (USUARIOS CON NOMBRE) ===\n"); /* Letrero inicial. */
+    printf("=== CERRADURA NFC - MISION 16 (FUNCIONES CON STRUCT) ===\n"); /* Letrero inicial. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
-    iniciar_leds();                 /* Configura LED verde y LED rojo. */
-    iniciar_boton();                /* Configura el boton. */
-    iniciar_servo();                /* Configura el servomotor PWM. */
+    iniciar_leds();                 /* Configura LED verde (26) y LED rojo (27). */
+    iniciar_boton();                /* Configura el boton (33). */
+    iniciar_servo();                /* Configura el servomotor PWM (13). */
     iniciar_rc522();                /* Configura bus SPI y lector RC522. */
+
+    mostrarUsuarios(usuarios, totalUsuarios); /* Lista los usuarios registrados al arrancar. */
 
     gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo indicando estado inicial cerrado. */
     moverMotor(0);                  /* Mueve servo a 0 grados usando moverMotor(). */
@@ -664,18 +757,18 @@ static long tiempo_ms(void)         /* Obtiene milisegundos transcurridos desde 
 
 /*
  * Ficha de funcion: iniciar_leds
- * Proposito : Configura los pines GPIO del LED verde y del LED rojo como salida y los apaga.
+ * Proposito : Configura los pines GPIO del LED verde (26) y del LED rojo (27) como salida y los apaga.
  * Entradas  : Ninguna (void).
  * Salidas   : Ninguna (void).
  * Efectos   : Inicializa PIN_LED_VERDE y PIN_LED_ROJO en 0.
  */
-static void iniciar_leds(void)      /* Configura pines de LEDs. */
+static void iniciar_leds(void)      /* Configura pines de LEDs (verde=26, rojo=27). */
 {
-    gpio_reset_pin(PIN_LED_VERDE);  /* Limpia configuracion previa del LED verde. */
+    gpio_reset_pin(PIN_LED_VERDE);  /* Limpia configuracion previa del LED verde (GPIO 26). */
     gpio_set_direction(PIN_LED_VERDE, GPIO_MODE_OUTPUT); /* Configura como salida. */
     gpio_set_level(PIN_LED_VERDE, 0); /* Apaga al inicio. */
 
-    gpio_reset_pin(PIN_LED_ROJO);   /* Limpia configuracion previa del LED rojo. */
+    gpio_reset_pin(PIN_LED_ROJO);   /* Limpia configuracion previa del LED rojo (GPIO 27). */
     gpio_set_direction(PIN_LED_ROJO, GPIO_MODE_OUTPUT); /* Configura como salida. */
     gpio_set_level(PIN_LED_ROJO, 0);  /* Apaga al inicio. */
 }                                   /* Fin de iniciar_leds. */
