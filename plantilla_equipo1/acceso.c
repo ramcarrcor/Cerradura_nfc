@@ -1,6 +1,6 @@
 /* Archivo: main/main.c */
-/* Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova*/
-/* Mision 16 en ESP-IDF: funciones con struct, bitacora con nombres y usuario con mas accesos. */
+/*Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova*/
+/* Mision 17: struct Cerradura con apuntadores (&, *, ->), %p, estado en bitacora y ultimo UID fallido. */
 
 #include <stdio.h>                  /* Permite usar printf(), snprintf(), fflush(stdout), strcmp() y strlen(). */
 #include <string.h>                 /* Habilita strcmp(), strlen() y memset() para cadenas y estructuras. */
@@ -14,7 +14,7 @@
 #define PIN_LED_VERDE GPIO_NUM_26   /* Pin GPIO del LED verde (indica puerta ABIERTA). */
 #define PIN_LED_ROJO  GPIO_NUM_27   /* Pin GPIO del LED rojo (indica puerta CERRADA / fallo / alarma / bloqueo). */
 #define PIN_SERVO     GPIO_NUM_13   /* Pin GPIO de senal PWM para el servomotor (evita conflicto con SCK=18). */
-#define PIN_BOTON     GPIO_NUM_4   /* Pin GPIO del boton (activo en nivel alto: 1 = presionado, 0 = suelto; evita conflicto con LED rojo=27). */
+#define PIN_BOTON     GPIO_NUM_4    /* Pin GPIO del boton (activo en nivel alto: 1 = presionado, 0 = suelto). */
 
 #define PIN_RC522_SCK  GPIO_NUM_18  /* Pin SPI SCK conectado al lector RC522. */
 #define PIN_RC522_MOSI GPIO_NUM_23  /* Pin SPI MOSI conectado al lector RC522. */
@@ -65,7 +65,7 @@
 #define PAUSA_CERRAR_MS    90       /* Pausa por paso al cerrar (90 -> 0 deg), mas lenta que al abrir. */
 
 /* ============================================================================
- * ESTRUCTURAS DE DATOS (MISION 15 / MISION 16)
+ * ESTRUCTURAS DE DATOS (MISION 15 / MISION 16 / MISION 17)
  * ============================================================================ */
 
 /* Estructura que agrupa los datos de cada usuario autorizado de la cerradura. */
@@ -84,10 +84,18 @@ struct Registro {                   /* Inicio de definicion de struct Registro. 
     int resultado;                  /* Resultado del intento: 1 = EXITO, 0 = FALLO. */
 };                                  /* Fin de struct Registro (lleva punto y coma obligatorio). */
 
+/* Estructura que concentra el estado global de la cerradura en un solo lugar. */
+struct Cerradura {                  /* Inicio de definicion de struct Cerradura. */
+    int fallidos;                   /* Fallos consecutivos actuales (se reinicia al abrir o tras bloquear). */
+    int bloqueos;                   /* Cantidad total de bloqueos temporales activados. */
+    int aperturas;                  /* Cantidad total de aperturas exitosas realizadas. */
+    char ultimo_uid_fallido[TAM_UID]; /* Reto opcional: UID del ultimo intento fallido. */
+};                                  /* Fin de struct Cerradura (lleva punto y coma obligatorio). */
+
 /* ============================================================================
  * PROTOTIPOS DE FUNCIONES (ANTES DE app_main)
  * ============================================================================ */
-static void mostrarLetreroInicial(struct Usuario usuarios[], int totalUsuarios); /* Prototipo: inicializa hardware y lista usuarios al arrancar. */
+static void mostrarLetreroInicial(struct Cerradura *c, struct Usuario usuarios[], int totalUsuarios); /* Prototipo: inicializa hardware, muestra direccion %p y lista usuarios. */
 static void aMayusculas(char cadena[]);                /* Prototipo: convierte letras minusculas a mayusculas usando 'a' - 'A'. */
 static int leer_tarjeta(char uid[], int tamMax);       /* Prototipo: lee UID de tarjeta RC522 en mayusculas; devuelve 1 si hay o 0 si no. */
 static int buscarUsuario(const char uid[], struct Usuario usuarios[], int totalUsuarios); /* Prototipo: devuelve indice en usuarios[] o -1. */
@@ -97,10 +105,11 @@ static void mostrarUsuarioMasAccesos(struct Usuario usuarios[], int totalUsuario
 static int esperarTarjetaOBoton(char uid[], int tamMax); /* Prototipo: revisa si hay tarjeta; si no, espera y lee el boton. */
 static int contarPulsos(int ventanaMs);                /* Prototipo: cuenta pulsos en ventanaMs y devuelve el total. */
 static void registrarEvento(struct Registro bitacora[], int totalIntentos, long horaMs, const char uid[], int resultado); /* Prototipo: guarda struct Registro en bitacora[totalIntentos % 10]. */
-static void mostrarBitacora(struct Registro bitacora[], int totalIntentos, int totalExitos, struct Usuario usuarios[], int totalUsuarios); /* Prototipo: muestra nombres via buscarUsuario(). */
-static void abrirPuerta(int segundosAbierta, struct Usuario *usuario); /* Prototipo: saluda por nombre, suma acceso, abre y cierra. */
-static void negarAcceso(int pulsosRecibidos);          /* Prototipo: suma fallo por boton y dispara bloquear() al 3er fallo seguido. */
-static void bloquear(int segundosBloqueo, int rondasAlarma); /* Prototipo: da rondasAlarma de 3 destellos y cuenta regresiva segundosBloqueo..1. */
+static void mostrarEstadoCerradura(const struct Cerradura *c); /* Prototipo: imprime direccion %p, fallidos, bloqueos, aperturas y ultimo UID fallido. */
+static void mostrarBitacora(struct Registro bitacora[], int totalIntentos, const struct Cerradura *c, struct Usuario usuarios[], int totalUsuarios); /* Prototipo: muestra estado de cerradura, bitacora con nombres y total de aperturas. */
+static void registrarApertura(struct Cerradura *c, struct Usuario *u); /* Prototipo: suma acceso al usuario y apertura a la cerradura; saluda y abre/cierra. */
+static void registrarFallo(struct Cerradura *c, const char uidFallo[]); /* Prototipo: guarda ultimo UID fallido, suma fallo y bloquea al tercero. */
+static void bloquear(struct Cerradura *c, int segundosBloqueo, int rondasAlarma); /* Prototipo: suma bloqueo a *c, da rondasAlarma de 3 destellos y cuenta regresiva. */
 static void imprimirHora(long ms);                     /* Prototipo: imprime ms en formato [hh:mm:ss]. */
 
 static int pulsoDesdeAngulo(int angulo);               /* Prototipo: UNICA formula de grados (0..180) a us (500..2500). */
@@ -111,7 +120,7 @@ static void parpadearVerde(int veces, int ms);         /* Prototipo: parpadea el
 static void esperar_ms(int ms);                        /* Prototipo auxiliar: pausa la tarea ms milisegundos. */
 static long tiempo_ms(void);                           /* Prototipo auxiliar: devuelve milisegundos desde el encendido. */
 static void iniciar_leds(void);                        /* Prototipo auxiliar: configura pines de LEDs (verde=26, rojo=27). */
-static void iniciar_boton(void);                       /* Prototipo auxiliar: configura pin de boton con pull-down. */
+static void iniciar_boton(void);                       /* Prototipo auxiliar: configura pin de boton (GPIO 4) con pull-down. */
 static int leer_boton(void);                           /* Prototipo auxiliar: lee boton (1 presionado, 0 suelto). */
 static void iniciar_servo(void);                       /* Prototipo auxiliar: configura canal PWM a 50 Hz. */
 static void iniciar_rc522(void);                       /* Prototipo auxiliar: inicializa bus SPI y lector RC522. */
@@ -121,8 +130,7 @@ static int rc522_transceive(const uint8_t send_data[], int send_len, uint8_t bac
 static void barridoAbrirSuaveConBarra(void);           /* Prototipo auxiliar: barre 0->90 deg con barra de '#' y %. */
 static void barridoCerrarSuave(void);                   /* Prototipo auxiliar: barre 90->0 deg mas lento. */
 
-/* Estado compartido de fallos consecutivos y manejador SPI del lector RC522. */
-static int g_fallos_seguidos = 0;   /* Contador de fallos consecutivos (se reinicia al acertar o tras bloquear). */
+/* Manejador SPI y estado de inicializacion del lector RC522. */
 static spi_device_handle_t g_rc522_spi = NULL; /* Manejador del dispositivo SPI del lector RC522. */
 static int g_rc522_listo = 0;       /* Indica si el lector RC522 se inicializo correctamente (1 = si, 0 = no). */
 
@@ -131,8 +139,10 @@ static int g_rc522_listo = 0;       /* Indica si el lector RC522 se inicializo c
  * ============================================================================ */
 void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
 {
-    /* --- Declaracion de variables y arreglos al inicio de app_main (regla C89) --- */
+    /* --- Declaracion de variables y estructuras al inicio de app_main (regla C89) --- */
     char uid[TAM_UID];              /* Cadena para guardar el UID leido de la tarjeta NFC. */
+
+    struct Cerradura cerradura = { 0, 0, 0, "NINGUNO" }; /* Estado centralizado de la cerradura: fallidos, bloqueos, aperturas, ultimo_uid_fallido. */
 
     struct Usuario usuarios[MAX_USUARIOS] = { /* Arreglo de usuarios registrados con UID, nombre, accesos, es_admin y fecha_alta. */
         { "73A653F6", "Llop", 0, 1, "2026-12-08" }, /* Usuario principal autorizado con tarjeta 73A653F6 (admin). */
@@ -145,7 +155,6 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
 
     struct Registro bitacora[MAX_BITACORA]; /* Arreglo circular de eventos con hora_ms, uid y resultado. */
     int total_intentos = 0;         /* Cantidad total de intentos registrados en la cerradura. */
-    int total_exitos = 0;           /* Total acumulado de intentos exitosos. */
 
     int hay_tarjeta = 0;            /* Vale 1 si se detecto tarjeta NFC en el ciclo; 0 si no hubo tarjeta. */
     int idx_usuario = -1;           /* Indice del usuario encontrado en usuarios[], o -1 si no existe. */
@@ -153,7 +162,7 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
     long hora_intento = 0;          /* Marca de tiempo en ms tomada al iniciar el intento. */
 
     memset(bitacora, 0, sizeof(bitacora)); /* Limpia el arreglo de bitacora antes de iniciar. */
-    mostrarLetreroInicial(usuarios, total_usuarios); /* 1. Inicializa hardware y lista los usuarios al arrancar. */
+    mostrarLetreroInicial(&cerradura, usuarios, total_usuarios); /* 1. Inicializa hardware, imprime %p y lista usuarios. */
 
     while (1) {                     /* 2. Bucle infinito: la cerradura nunca se apaga. */
         uid[0] = '\0';              /* Limpia la cadena uid asegurando terminador nulo '\0'. */
@@ -174,44 +183,156 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
             if (idx_usuario >= 0) { /* 9. Si el UID pertenece a un usuario registrado: */
                 registrarEvento(bitacora, total_intentos, hora_intento, uid, 1); /* Registra exito (1) con el UID en bitacora. */
                 total_intentos++;   /* Incrementa total de intentos. */
-                total_exitos++;     /* Incrementa total de intentos exitosos. */
-                abrirPuerta(SEGUNDOS_ABIERTA, &usuarios[idx_usuario]); /* Saluda por nombre, suma acceso, abre y cierra. */
-            } else {                /* 10. Si la tarjeta es desconocida: registra 1 fallo e inicia bloqueo temporal directo. */
-                printf("[NFC] Tarjeta DESCONOCIDA (%s). Registrando 1 fallo e iniciando bloqueo temporal...\n", uid); /* Informa fallo e inicio de bloqueo. */
+                registrarApertura(&cerradura, &usuarios[idx_usuario]); /* Pasa direccion de cerradura (&cerradura) y del usuario. */
+            } else {                /* 10. Si la tarjeta es desconocida: registra fallo con UID y bloquea directo. */
+                printf("[NFC] Tarjeta DESCONOCIDA (%s). Registrando fallo e iniciando bloqueo temporal...\n", uid); /* Informa fallo e inicio de bloqueo. */
                 fflush(stdout);     /* Imprime de inmediato. */
-                registrarEvento(bitacora, total_intentos, hora_intento, uid, 0); /* Registra 1 solo fallo (0) con el UID leido. */
+                registrarEvento(bitacora, total_intentos, hora_intento, uid, 0); /* Registra fallo (0) con el UID leido. */
                 total_intentos++;   /* Incrementa total de intentos en 1. */
+                snprintf(cerradura.ultimo_uid_fallido, TAM_UID, "%s", uid); /* Actualiza ultimo UID fallido en la cerradura. */
                 gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
                 gpio_set_level(PIN_LED_ROJO, 1); /* Mantiene LED rojo encendido. */
                 moverMotor(0);      /* Asegura posicion cerrada en 0 grados. */
-                bloquear(SEGUNDOS_BLOQUEO, RONDAS_ALARMA); /* Inicia bloqueo temporal directo sin registrar 3 fallos. */
-                g_fallos_seguidos = 0; /* Mantiene limpio el contador de fallos consecutivos tras el bloqueo. */
+                bloquear(&cerradura, SEGUNDOS_BLOQUEO, RONDAS_ALARMA); /* Suma bloqueo y ejecuta alarma + cuenta regresiva. */
+                cerradura.fallidos = 0; /* Reinicia fallidos consecutivos tras cumplir el bloqueo. */
             }                       /* Fin del condicional de usuario encontrado vs desconocido. */
         } else {                    /* 11. Si no hubo tarjeta, se evaluo la pulsacion inicial del boton: */
             pulsos_intento = contarPulsos(VENTANA_CLAVE_MS); /* 12. Cuenta pulsaciones restantes en la ventana de 3 s. */
 
-            if (pulsos_intento == PULSOS_BITACORA) { /* 13. Con 5 pulsos muestra la bitacora y el usuario con mas accesos sin contar fallo: */
-                printf("[COMANDO] %d pulsos detectados: mostrando bitacora.\n", PULSOS_BITACORA); /* Informa comando de bitacora. */
+            if (pulsos_intento == PULSOS_BITACORA) { /* 13. Con 5 pulsos muestra estado de cerradura y bitacora sin contar fallo: */
+                printf("[COMANDO] %d pulsos detectados: mostrando estado y bitacora.\n", PULSOS_BITACORA); /* Informa comando de bitacora. */
                 fflush(stdout);     /* Imprime de inmediato. */
-                mostrarBitacora(bitacora, total_intentos, total_exitos, usuarios, total_usuarios); /* Muestra bitacora con nombres y total de exitos. */
+                mostrarBitacora(bitacora, total_intentos, &cerradura, usuarios, total_usuarios); /* Muestra estado de cerradura y bitacora con nombres. */
                 mostrarUsuarioMasAccesos(usuarios, total_usuarios); /* Reto opcional: muestra al usuario con mas accesos. */
             } else if (pulsos_intento == CLAVE_PULSOS) { /* 14. Con 3 pulsos abre la puerta: */
                 registrarEvento(bitacora, total_intentos, hora_intento, "BOTON", 1); /* Registra exito por boton. */
                 total_intentos++;   /* Incrementa total de intentos. */
-                total_exitos++;     /* Incrementa total de intentos exitosos. */
-                abrirPuerta(SEGUNDOS_ABIERTA, NULL); /* Abre suavemente sin usuario NFC asociado. */
-            } else {                /* 15. Con otro numero de pulsos (ej. 2 o 4) cuenta fallo: */
+                registrarApertura(&cerradura, NULL); /* Suma apertura a cerradura sin usuario NFC asociado. */
+            } else {                /* 15. Con otro numero de pulsos (ej. 2 o 4) registra fallo por apuntador: */
                 registrarEvento(bitacora, total_intentos, hora_intento, "BOTON", 0); /* Registra fallo por boton. */
                 total_intentos++;   /* Incrementa total de intentos. */
-                negarAcceso(pulsos_intento); /* Suma fallo consecutivo y bloquea al 3er fallo seguido. */
+                printf("[DENEGADO] Acceso negado por boton (pulsos: %d).\n", pulsos_intento); /* Informa pulsos recibidos. */
+                fflush(stdout);     /* Imprime de inmediato. */
+                registrarFallo(&cerradura, "BOTON"); /* Pasa direccion de cerradura (&cerradura) para sumar fallo y bloquear al 3ro. */
             }                       /* Fin del condicional de pulsos. */
         }                           /* Fin del condicional tarjeta vs boton. */
     }                               /* Fin del bucle infinito while (1). */
 }                                   /* Fin de app_main. */
 
 /* ============================================================================
- * FUNCIONES CON STRUCT (MISION 16)
+ * FUNCIONES CON APUNTADORES Y STRUCT (MISION 17 / MISION 16)
  * ============================================================================ */
+
+/*
+ * Ficha de funcion: registrarFallo
+ * Proposito : Guarda el UID del ultimo fallo, suma 1 a fallidos via apuntador y dispara bloquear() al 3er fallo seguido.
+ * Entradas  : struct Cerradura *c (direccion de la cerradura), const char uidFallo[] (UID o "BOTON" del fallo).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Modifica c->ultimo_uid_fallido, c->fallidos y posiblemente c->bloqueos en la estructura original.
+ */
+static void registrarFallo(struct Cerradura *c, const char uidFallo[]) /* Suma fallo por apuntador y bloquea al tercero. */
+{
+    if (c == NULL) {                /* Protege contra puntero nulo. */
+        return;                     /* Sale de forma segura. */
+    }                               /* Fin de validacion de puntero nulo. */
+
+    if (uidFallo != NULL && uidFallo[0] != '\0') { /* Si hay UID o etiqueta del intento fallido: */
+        snprintf(c->ultimo_uid_fallido, TAM_UID, "%s", uidFallo); /* Guarda el ultimo UID fallido en la cerradura. */
+    }                               /* Fin de registro de ultimo UID fallido. */
+
+    c->fallidos++;                  /* Incrementa fallidos en la estructura original (equivale a (*c).fallidos++). */
+    printf("[ESTADO] Fallos consecutivos: %d/3 | Ultimo UID fallido: %s\n\n",
+           (*c).fallidos,
+           c->ultimo_uid_fallido);  /* Muestra tanto -> como (*c). para ilustrar ambas notaciones. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
+    gpio_set_level(PIN_LED_ROJO, 1); /* Mantiene LED rojo encendido. */
+    moverMotor(0);                  /* Mantiene el servo en 0 grados. */
+
+    if (c->fallidos >= 3) {         /* Al tercer fallo consecutivo: */
+        bloquear(c, SEGUNDOS_BLOQUEO, RONDAS_ALARMA); /* Ejecuta bloqueo pasando la direccion c. */
+        c->fallidos = 0;            /* Reinicia fallidos consecutivos a 0 tras completar el bloqueo. */
+    }                               /* Fin del bloque de 3 fallos. */
+}                                   /* Fin de registrarFallo. */
+
+/*
+ * Ficha de funcion: registrarApertura
+ * Proposito : Suma 1 acceso al usuario (si u != NULL), suma 1 apertura a *c, reinicia fallidos a 0, saluda y abre/cierra.
+ * Entradas  : struct Cerradura *c (direccion de la cerradura), struct Usuario *u (direccion del usuario o NULL).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Actualiza c->aperturas, c->fallidos y u->accesos en memoria original; opera LEDs y servo.
+ */
+static void registrarApertura(struct Cerradura *c, struct Usuario *u) /* Suma acceso al usuario y apertura a la cerradura. */
+{
+    char estado = 'A';              /* Estado inicial al abrir: 'A' (declarada al inicio del bloque). */
+
+    if (c != NULL) {                /* Si se recibio direccion valida de cerradura: */
+        c->aperturas++;             /* Suma 1 apertura a la cerradura en su direccion original. */
+        c->fallidos = 0;            /* Un acceso exitoso reinicia los fallos consecutivos a 0. */
+    }                               /* Fin de actualizacion de cerradura. */
+
+    if (u != NULL) {                /* Si el acceso vino de un usuario registrado: */
+        u->accesos++;               /* Suma 1 acceso al usuario en su direccion original. */
+        printf("[ACCESO] Hola, %s! Acceso #%d concedido (aperturas cerradura: %d | rol: %s | alta: %s).\n",
+               u->nombre,
+               u->accesos,
+               (c != NULL) ? c->aperturas : 0,
+               (u->es_admin == 1) ? "ADMIN" : "USUARIO",
+               u->fecha_alta);      /* Saluda por nombre y muestra contadores actualizados. */
+    } else {                        /* Si el acceso vino por clave de boton: */
+        printf("[ACCESO] Acceso concedido por boton! Total aperturas cerradura: %d.\n",
+               (c != NULL) ? c->aperturas : 0); /* Muestra total de aperturas de la cerradura. */
+    }                               /* Fin de saludo personalizado. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    printf("[ACCION] Abriendo cerradura...\n"); /* Informa apertura. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+    gpio_set_level(PIN_LED_ROJO, 0); /* Apaga el LED rojo. */
+    printf("[LED] Parpadeo 1 del LED VERDE al abrir...\n"); /* Avisa parpadeo verde. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+    parpadearVerde(1, 250);         /* Parpadea el LED verde 1 vez con pausa de 250 ms. */
+    barridoAbrirSuaveConBarra();    /* Barrido suave de 0 a 90 deg con barra de '#' y porcentaje. */
+    gpio_set_level(PIN_LED_VERDE, 1); /* Deja el LED verde encendido fijo. */
+    printf("[ESTADO] Cerradura en '%c' (ABIERTA) - 90 grados, LED VERDE encendido.\n", estado); /* Muestra estado abierto. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    esperar_ms(SEGUNDOS_ABIERTA * 1000); /* Espera los segundos indicados en SEGUNDOS_ABIERTA. */
+
+    estado = 'C';                   /* Actualiza estado a cerrada ('C'). */
+    printf("[ACCION] Cerrando cerradura...\n"); /* Informa cierre. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+    gpio_set_level(PIN_LED_VERDE, 0); /* Apaga el LED verde. */
+    printf("[LED] 2 parpadeos del LED ROJO al cerrar...\n"); /* Avisa 2 parpadeos rojos. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+    parpadearRojo(2, 250);          /* Parpadea el LED rojo 2 veces con pausa de 250 ms. */
+    barridoCerrarSuave();           /* Barrido suave mas lento de 90 a 0 deg. */
+    gpio_set_level(PIN_LED_ROJO, 1); /* Deja el LED rojo encendido fijo. */
+    printf("[ESTADO] Cerradura en '%c' (CERRADA) - 0 grados, LED ROJO encendido.\n\n", estado); /* Muestra estado cerrado. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+}                                   /* Fin de registrarApertura. */
+
+/*
+ * Ficha de funcion: mostrarEstadoCerradura
+ * Proposito : Imprime la direccion de memoria (%p) de la cerradura y sus campos (fallidos, bloqueos, aperturas, ultimo_uid_fallido).
+ * Entradas  : const struct Cerradura *c (apuntador de solo lectura a struct Cerradura).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Escribe el estado de la cerradura y su direccion %p en stdout.
+ */
+static void mostrarEstadoCerradura(const struct Cerradura *c) /* Imprime direccion %p y estado actual de la cerradura. */
+{
+    if (c == NULL) {                /* Protege contra puntero nulo. */
+        return;                     /* Sale de forma segura. */
+    }                               /* Fin de validacion de puntero nulo. */
+
+    printf("Direccion de cerradura (%%p): %p\n", (const void *)c); /* Imprime la direccion de memoria donde vive la estructura. */
+    printf("Estado -> Aperturas: %d | Bloqueos: %d | Fallidos seguidos: %d | Ultimo UID fallido: %s\n",
+           c->aperturas,
+           c->bloqueos,
+           c->fallidos,
+           c->ultimo_uid_fallido);  /* Imprime contadores y ultimo UID fallido. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+}                                   /* Fin de mostrarEstadoCerradura. */
 
 /*
  * Ficha de funcion: buscarUsuario
@@ -339,12 +460,12 @@ static void registrarEvento(struct Registro bitacora[], int totalIntentos, long 
 
 /*
  * Ficha de funcion: mostrarBitacora
- * Proposito : Imprime en orden cronologico los ultimos 10 eventos mostrando el nombre del usuario cuando lo encuentra via buscarUsuario().
- * Entradas  : struct Registro bitacora[], int totalIntentos, int totalExitos, struct Usuario usuarios[], int totalUsuarios.
+ * Proposito : Muestra el estado de la cerradura y los ultimos 10 eventos con nombre de usuario (via buscarUsuario).
+ * Entradas  : struct Registro bitacora[], int totalIntentos, const struct Cerradura *c, struct Usuario usuarios[], int totalUsuarios.
  * Salidas   : Ninguna (void).
- * Efectos   : Escribe el listado de la bitacora con nombres y el total de exitos en stdout.
+ * Efectos   : Escribe estado de la cerradura y listado de bitacora con nombres en stdout.
  */
-static void mostrarBitacora(struct Registro bitacora[], int totalIntentos, int totalExitos, struct Usuario usuarios[], int totalUsuarios) /* Muestra nombres en bitacora reutilizando buscarUsuario(). */
+static void mostrarBitacora(struct Registro bitacora[], int totalIntentos, const struct Cerradura *c, struct Usuario usuarios[], int totalUsuarios) /* Muestra estado de cerradura y bitacora con nombres. */
 {
     int cantidad_a_mostrar = 0;     /* Cantidad de registros validos a imprimir (maximo 10). */
     int indice_mas_viejo = 0;       /* Indice inicial del elemento mas antiguo dentro de la ventana de 10. */
@@ -353,7 +474,9 @@ static void mostrarBitacora(struct Registro bitacora[], int totalIntentos, int t
     int idx_usuario = -1;           /* Resultado de buscarUsuario() para el UID del registro. */
 
     printf("\n=== BITACORA DE INTENTOS (ULTIMOS %d) ===\n", MAX_BITACORA); /* Encabezado. */
-    printf("Total de intentos exitosos: %d\n", totalExitos); /* Total acumulado de exitos. */
+    if (c != NULL) {                /* Si se recibio puntero valido a struct Cerradura: */
+        mostrarEstadoCerradura(c);  /* Imprime direccion %p y estado de la cerradura junto con la bitacora. */
+    }                               /* Fin de impresion de estado. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     if (totalIntentos <= 0) {       /* Si no hay intentos registrados aun: */
@@ -458,6 +581,65 @@ static int esperarTarjetaOBoton(char uid[], int tamMax) /* Revisa tarjeta primer
         esperar_ms(40);             /* Pausa breve entre sondeos de tarjeta y boton. */
     }                               /* Fin de while (1). */
 }                                   /* Fin de esperarTarjetaOBoton. */
+
+/*
+ * Ficha de funcion: bloquear
+ * Proposito : Suma 1 a c->bloqueos, da rondasAlarma rondas de 3 destellos rapidos y luego cuenta regresiva de segundosBloqueo a 1.
+ * Entradas  : struct Cerradura *c (direccion de la cerradura), int segundosBloqueo, int rondasAlarma.
+ * Salidas   : Ninguna (void).
+ * Efectos   : Incrementa c->bloqueos en la estructura original, parpadea LED rojo y muestra alarma/cuenta regresiva.
+ */
+static void bloquear(struct Cerradura *c, int segundosBloqueo, int rondasAlarma) /* Suma bloqueo por apuntador + alarma + cuenta regresiva. */
+{
+    int ronda = 0;                  /* Contador del ciclo externo de rondas (declarado al inicio). */
+    int destello = 0;               /* Contador del ciclo interno de 3 destellos rapidos. */
+    int seg = 0;                    /* Contador regresivo de segundos. */
+
+    if (c != NULL) {                /* Si se recibio direccion valida de cerradura: */
+        c->bloqueos++;              /* Suma 1 bloqueo a la estructura original. */
+    }                               /* Fin de actualizacion de bloqueos. */
+
+    gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
+    moverMotor(0);                  /* Mantiene el servo en 0 grados. */
+
+    printf("[ALARMA] Activando alarma (bloqueo #%d | %d rondas x %d destellos rapidos)...\n",
+           (c != NULL) ? c->bloqueos : 0,
+           rondasAlarma,
+           DESTELLOS_RONDA);        /* Avisa alarma y numero de bloqueo. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    for (ronda = 1; ronda <= rondasAlarma; ronda++) { /* Ciclo externo: "rondasAlarma" rondas. */
+        printf("  [ALARMA] Ronda %d/%d: ", ronda, rondasAlarma); /* Muestra numero de ronda. */
+        fflush(stdout);             /* Imprime de inmediato. */
+
+        for (destello = 1; destello <= DESTELLOS_RONDA; destello++) { /* Ciclo interno: 3 destellos rapidos por ronda. */
+            printf("!");            /* Marca visual en monitor serie. */
+            fflush(stdout);         /* Imprime de inmediato. */
+            parpadearRojo(1, PAUSA_ALARMA_MS); /* Usa parpadearRojo con pausa rapida para el destello. */
+        }                           /* Fin del ciclo interno. */
+
+        printf("\n");               /* Salto de linea al terminar la ronda. */
+        fflush(stdout);             /* Imprime de inmediato. */
+        esperar_ms(300);            /* Pausa breve entre rondas. */
+    }                               /* Fin del ciclo externo. */
+
+    printf("[BLOQUEO] Iniciando cuenta regresiva de bloqueo (%d a 1):\n", segundosBloqueo); /* Avisa cuenta regresiva. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    for (seg = segundosBloqueo; seg >= 1; seg--) { /* Cuenta regresiva desde segundosBloqueo hasta 1. */
+        gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo durante el segundo. */
+        printf("[BLOQUEO] Restan %2d s...\n", seg); /* Muestra segundo restante. */
+        fflush(stdout);             /* Fuerza impresion inmediata. */
+        esperar_ms(500);            /* Mantiene encendido 500 ms. */
+
+        gpio_set_level(PIN_LED_ROJO, 0); /* Apaga LED rojo para parpadear cada segundo. */
+        esperar_ms(500);            /* Completa 1 segundo por cada valor de la cuenta regresiva. */
+    }                               /* Fin de cuenta regresiva. */
+
+    gpio_set_level(PIN_LED_ROJO, 1); /* Deja el LED rojo encendido al terminar el bloqueo. */
+    printf("[BLOQUEO] Bloqueo finalizado. Cerradura lista nuevamente.\n\n"); /* Informa fin del bloqueo. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+}                                   /* Fin de bloquear. */
 
 /*
  * Ficha de funcion: pulsoDesdeAngulo
@@ -580,20 +762,21 @@ static void imprimirHora(long ms)   /* Formatea "ms" en [hh:mm:ss] y lo imprime.
 
 /*
  * Ficha de funcion: mostrarLetreroInicial
- * Proposito : Imprime el letrero de la mision, inicializa LEDs, boton, servo y lector RC522, lista usuarios y deja cerrada en 0 deg.
- * Entradas  : struct Usuario usuarios[], int totalUsuarios.
+ * Proposito : Imprime el letrero de la mision, la direccion %p de la cerradura, inicializa hardware y lista usuarios.
+ * Entradas  : struct Cerradura *c, struct Usuario usuarios[], int totalUsuarios.
  * Salidas   : Ninguna (void).
- * Efectos   : Reinicia g_fallos_seguidos, configura perifericos, muestra usuarios y enciende el LED rojo.
+ * Efectos   : Configura perifericos, muestra direccion %p y estado inicial, lista usuarios y deja cerrada en 0 deg.
  */
-static void mostrarLetreroInicial(struct Usuario usuarios[], int totalUsuarios) /* Inicializa hardware, muestra letrero y lista usuarios. */
+static void mostrarLetreroInicial(struct Cerradura *c, struct Usuario usuarios[], int totalUsuarios) /* Inicializa hardware, muestra %p y lista usuarios. */
 {
-    g_fallos_seguidos = 0;          /* Reinicia contador de fallos consecutivos al arrancar. */
-
-    printf("=== CERRADURA NFC - MISION 16 (FUNCIONES CON STRUCT) ===\n"); /* Letrero inicial. */
+    printf("=== CERRADURA NFC - MISION 17 (ESTADO CON APUNTADORES) ===\n"); /* Letrero inicial. */
+    if (c != NULL) {                /* Si se recibio direccion valida de cerradura: */
+        printf("Direccion de cerradura (%%p): %p\n", (const void *)c); /* Imprime direccion de memoria de la cerradura. */
+    }                               /* Fin de impresion de direccion. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     iniciar_leds();                 /* Configura LED verde (26) y LED rojo (27). */
-    iniciar_boton();                /* Configura el boton (33). */
+    iniciar_boton();                /* Configura el boton (4). */
     iniciar_servo();                /* Configura el servomotor PWM (13). */
     iniciar_rc522();                /* Configura bus SPI y lector RC522. */
 
@@ -602,132 +785,6 @@ static void mostrarLetreroInicial(struct Usuario usuarios[], int totalUsuarios) 
     gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo indicando estado inicial cerrado. */
     moverMotor(0);                  /* Mueve servo a 0 grados usando moverMotor(). */
 }                                   /* Fin de mostrarLetreroInicial. */
-
-/*
- * Ficha de funcion: abrirPuerta
- * Proposito : Saluda al usuario por nombre, suma 1 a su contador de accesos, abre suave, espera y cierra suave.
- * Entradas  : int segundosAbierta (segundos que permanece abierta), struct Usuario *usuario (usuario autorizado o NULL).
- * Salidas   : Ninguna (void).
- * Efectos   : Actualiza usuario->accesos si no es NULL, controla LEDs y mueve el servo.
- */
-static void abrirPuerta(int segundosAbierta, struct Usuario *usuario) /* Saluda por nombre, suma acceso, abre y cierra. */
-{
-    char estado = 'A';              /* Estado inicial al abrir: 'A' (declarada al inicio del bloque). */
-
-    g_fallos_seguidos = 0;          /* Un acierto reinicia la cuenta de fallos consecutivos a 0. */
-
-    if (usuario != NULL) {          /* Si el acceso vino de un usuario registrado con struct Usuario: */
-        usuario->accesos++;         /* Suma 1 acceso al usuario usando el operador flecha sobre puntero a struct. */
-        printf("[ACCESO] Hola, %s! Acceso #%d concedido (rol: %s | alta: %s).\n",
-               usuario->nombre,
-               usuario->accesos,
-               (usuario->es_admin == 1) ? "ADMIN" : "USUARIO",
-               usuario->fecha_alta); /* Saluda por nombre y muestra total de accesos y fecha de alta. */
-    } else {                        /* Si el acceso vino por clave de boton: */
-        printf("[ACCESO] Acceso concedido por boton! Fallos seguidos reiniciados a 0.\n"); /* Mensaje para boton. */
-    }                               /* Fin de saludo personalizado. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-
-    printf("[ACCION] Abriendo cerradura...\n"); /* Informa apertura. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-    gpio_set_level(PIN_LED_ROJO, 0); /* Apaga el LED rojo. */
-    printf("[LED] Parpadeo 1 del LED VERDE al abrir...\n"); /* Avisa parpadeo verde. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-    parpadearVerde(1, 250);         /* Parpadea el LED verde 1 vez con pausa de 250 ms. */
-    barridoAbrirSuaveConBarra();    /* Barrido suave de 0 a 90 deg con barra de '#' y porcentaje. */
-    gpio_set_level(PIN_LED_VERDE, 1); /* Deja el LED verde encendido fijo. */
-    printf("[ESTADO] Cerradura en '%c' (ABIERTA) - 90 grados, LED VERDE encendido.\n", estado); /* Muestra estado abierto. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-
-    esperar_ms(segundosAbierta * 1000); /* Espera los segundos indicados en segundosAbierta. */
-
-    estado = 'C';                   /* Actualiza estado a cerrada ('C'). */
-    printf("[ACCION] Cerrando cerradura...\n"); /* Informa cierre. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-    gpio_set_level(PIN_LED_VERDE, 0); /* Apaga el LED verde. */
-    printf("[LED] 2 parpadeos del LED ROJO al cerrar...\n"); /* Avisa 2 parpadeos rojos. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-    parpadearRojo(2, 250);          /* Parpadea el LED rojo 2 veces con pausa de 250 ms. */
-    barridoCerrarSuave();           /* Barrido suave mas lento de 90 a 0 deg. */
-    gpio_set_level(PIN_LED_ROJO, 1); /* Deja el LED rojo encendido fijo. */
-    printf("[ESTADO] Cerradura en '%c' (CERRADA) - 0 grados, LED ROJO encendido.\n\n", estado); /* Muestra estado cerrado. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-}                                   /* Fin de abrirPuerta. */
-
-/*
- * Ficha de funcion: negarAcceso
- * Proposito : Suma un fallo consecutivo, mantiene cerrada la puerta y llama a bloquear() al 3er fallo seguido.
- * Entradas  : int pulsosRecibidos (cantidad de pulsos del intento por boton).
- * Salidas   : Ninguna (void).
- * Efectos   : Incrementa g_fallos_seguidos, deja LED rojo ON y dispara bloquear() si llega a 3.
- */
-static void negarAcceso(int pulsosRecibidos) /* Registra fallo por boton y dispara bloqueo al 3er fallo seguido. */
-{
-    g_fallos_seguidos++;            /* Suma 1 fallo consecutivo. */
-    printf("[DENEGADO] Acceso negado (pulsos: %d). Fallos seguidos: %d/3.\n\n", pulsosRecibidos, g_fallos_seguidos); /* Informa fallo. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-
-    gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
-    gpio_set_level(PIN_LED_ROJO, 1); /* Mantiene LED rojo encendido. */
-    moverMotor(0);                  /* Mantiene el servo en 0 grados. */
-
-    if (g_fallos_seguidos >= 3) {   /* Al tercer fallo seguido: */
-        bloquear(SEGUNDOS_BLOQUEO, RONDAS_ALARMA); /* Bloquea pasando segundos y rondas de alarma. */
-        g_fallos_seguidos = 0;      /* Reinicia el contador de fallos tras cumplir el bloqueo. */
-    }                               /* Fin del bloque de 3 fallos. */
-}                                   /* Fin de negarAcceso. */
-
-/*
- * Ficha de funcion: bloquear
- * Proposito : Da rondasAlarma rondas de 3 destellos rapidos y luego cuenta regresiva de segundosBloqueo a 1.
- * Entradas  : int segundosBloqueo (duracion en segundos del bloqueo), int rondasAlarma (rondas de alarma previas).
- * Salidas   : Ninguna (void).
- * Efectos   : Parpadea el LED rojo, imprime alarma y cuenta regresiva con fflush(stdout), y deja rojo ON.
- */
-static void bloquear(int segundosBloqueo, int rondasAlarma) /* Alarma parametrizada + cuenta regresiva parametrizada. */
-{
-    int ronda = 0;                  /* Contador del ciclo externo de rondas (declarado al inicio). */
-    int destello = 0;               /* Contador del ciclo interno de 3 destellos rapidos. */
-    int seg = 0;                    /* Contador regresivo de segundos. */
-
-    gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
-    moverMotor(0);                  /* Mantiene el servo en 0 grados. */
-
-    printf("[ALARMA] Activando alarma (%d rondas x %d destellos rapidos)...\n", rondasAlarma, DESTELLOS_RONDA); /* Avisa alarma. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-
-    for (ronda = 1; ronda <= rondasAlarma; ronda++) { /* Ciclo externo: "rondasAlarma" rondas. */
-        printf("  [ALARMA] Ronda %d/%d: ", ronda, rondasAlarma); /* Muestra numero de ronda. */
-        fflush(stdout);             /* Imprime de inmediato. */
-
-        for (destello = 1; destello <= DESTELLOS_RONDA; destello++) { /* Ciclo interno: 3 destellos rapidos por ronda. */
-            printf("!");            /* Marca visual en monitor serie. */
-            fflush(stdout);         /* Imprime de inmediato. */
-            parpadearRojo(1, PAUSA_ALARMA_MS); /* Usa parpadearRojo con pausa rapida para el destello. */
-        }                           /* Fin del ciclo interno. */
-
-        printf("\n");               /* Salto de linea al terminar la ronda. */
-        fflush(stdout);             /* Imprime de inmediato. */
-        esperar_ms(300);            /* Pausa breve entre rondas. */
-    }                               /* Fin del ciclo externo. */
-
-    printf("[BLOQUEO] Iniciando cuenta regresiva de bloqueo (%d a 1):\n", segundosBloqueo); /* Avisa cuenta regresiva. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-
-    for (seg = segundosBloqueo; seg >= 1; seg--) { /* Cuenta regresiva desde segundosBloqueo hasta 1. */
-        gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo durante el segundo. */
-        printf("[BLOQUEO] Restan %2d s...\n", seg); /* Muestra segundo restante. */
-        fflush(stdout);             /* Fuerza impresion inmediata. */
-        esperar_ms(500);            /* Mantiene encendido 500 ms. */
-
-        gpio_set_level(PIN_LED_ROJO, 0); /* Apaga LED rojo para parpadear cada segundo. */
-        esperar_ms(500);            /* Completa 1 segundo por cada valor de la cuenta regresiva. */
-    }                               /* Fin de cuenta regresiva. */
-
-    gpio_set_level(PIN_LED_ROJO, 1); /* Deja el LED rojo encendido al terminar el bloqueo. */
-    printf("[BLOQUEO] Bloqueo finalizado. Cerradura lista nuevamente.\n\n"); /* Informa fin del bloqueo. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-}                                   /* Fin de bloquear. */
 
 /*
  * Ficha de funcion: esperar_ms
@@ -775,14 +832,14 @@ static void iniciar_leds(void)      /* Configura pines de LEDs (verde=26, rojo=2
 
 /*
  * Ficha de funcion: iniciar_boton
- * Proposito : Configura el pin del boton como entrada con resistencia pull-down interna.
+ * Proposito : Configura el pin del boton (GPIO 4) como entrada con resistencia pull-down interna.
  * Entradas  : Ninguna (void).
  * Salidas   : Ninguna (void).
  * Efectos   : Deja PIN_BOTON listo para leer 0 en reposo y 1 al presionar a VCC.
  */
-static void iniciar_boton(void)     /* Configura pin del boton. */
+static void iniciar_boton(void)     /* Configura pin del boton (GPIO 4). */
 {
-    gpio_reset_pin(PIN_BOTON);      /* Limpia configuracion previa del boton. */
+    gpio_reset_pin(PIN_BOTON);      /* Limpia configuracion previa del boton (GPIO 4). */
     gpio_set_direction(PIN_BOTON, GPIO_MODE_INPUT); /* Configura como entrada digital. */
     gpio_pullup_dis(PIN_BOTON);     /* Desactiva pull-up interna. */
     gpio_pulldown_en(PIN_BOTON);    /* Activa pull-down interna. */
