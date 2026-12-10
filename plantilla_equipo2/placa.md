@@ -48,6 +48,7 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 ![Diagrama de flujo](diagrama_flujo.jpg)    
 ![Misiones](mision_1.jpg) 
 ![Misiones](mision_2.jpg)  
+![Misiones](mision_20.jpg)  
 ![Interfaz](interfaz.jpg)
 ```mermaid
 flowchart TD
