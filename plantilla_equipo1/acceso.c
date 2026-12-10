@@ -1,25 +1,59 @@
 /* Archivo: main/main.c */
-/* Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova.  */
-/* Descripcion: Mision 13 en ESP-IDF (completo): bitacora circular de los ultimos 10 intentos con arreglos y %, comando de 5 pulsos para mostrarla, total de exitos y todas las funciones definidas. */
+/*Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova*/
+/* Mision 14: Lectura de RF ID */
 
-#include <stdio.h>                  /* Permite usar printf() y fflush(stdout) en el monitor serie. */
-#include "driver/gpio.h"            /* Controla pines digitales (GPIO) para LEDs y boton. */
+#include <stdio.h>                  /* Permite usar printf(), snprintf(), fflush(stdout), strcmp() y strlen(). */
+#include <string.h>                 /* Habilita strcmp(), strlen() y memset() para cadenas y estructuras. */
+#include "driver/gpio.h"            /* Controla pines digitales (GPIO) para LEDs, boton y RST del RC522. */
 #include "driver/ledc.h"            /* Controla el modulo PWM (LEDC) para mover el servomotor. */
-#include "esp_timer.h"              /* Permite leer el tiempo transcurrido desde el arranque (tiempoMs). */
-#include "freertos/FreeRTOS.h"      /* Definiciones base del sistema en tiempo real FreeRTOS. */
+#include "driver/spi_master.h"      /* Controla el bus SPI maestro para comunicarse con el lector RC522. */
+#include "esp_timer.h"              /* Permite leer el tiempo transcurrido en us y ms desde el arranque. */
+#include "freertos/FreeRTOS.h"      /* Definiciones base del sistema operativo FreeRTOS. */
 #include "freertos/task.h"          /* Permite usar vTaskDelay() y pdMS_TO_TICKS() para pausas en ms. */
 
 #define PIN_LED_VERDE GPIO_NUM_26   /* Pin GPIO del LED verde (indica puerta ABIERTA). */
 #define PIN_LED_ROJO  GPIO_NUM_27   /* Pin GPIO del LED rojo (indica puerta CERRADA / fallo / alarma / bloqueo). */
-#define PIN_SERVO     GPIO_NUM_13   /* Pin GPIO de senal PWM para el servomotor. */
+#define PIN_SERVO     GPIO_NUM_13   /* Pin GPIO de senal PWM para el servomotor (evita conflicto con SCK=18). */
 #define PIN_BOTON     GPIO_NUM_4   /* Pin GPIO del boton (activo en nivel alto: 1 = presionado, 0 = suelto). */
+
+#define PIN_RC522_SCK  GPIO_NUM_18  /* Pin SPI SCK conectado al lector RC522. */
+#define PIN_RC522_MOSI GPIO_NUM_23  /* Pin SPI MOSI conectado al lector RC522. */
+#define PIN_RC522_MISO GPIO_NUM_19  /* Pin SPI MISO conectado al lector RC522. */
+#define PIN_RC522_CS   GPIO_NUM_5   /* Pin SPI CS/SDA conectado al lector RC522. */
+#define PIN_RC522_RST  GPIO_NUM_22  /* Pin RST conectado al lector RC522. */
+
+/* Registros internos del controlador MFRC522 */
+#define MFRC522_REG_COMMAND      0x01 /* Registro de comando del RC522. */
+#define MFRC522_REG_COM_IEN      0x02 /* Registro de habilitacion de interrupciones. */
+#define MFRC522_REG_COM_IRQ      0x04 /* Registro de banderas de interrupcion. */
+#define MFRC522_REG_FIFO_DATA    0x09 /* Registro de entrada/salida del buffer FIFO. */
+#define MFRC522_REG_FIFO_LEVEL   0x0A /* Registro con la cantidad de bytes en el FIFO. */
+#define MFRC522_REG_CONTROL      0x0C /* Registro de control (incluye limpieza de FIFO). */
+#define MFRC522_REG_BIT_FRAMING  0x0D /* Registro de ajuste de bits para tramas RF. */
+#define MFRC522_REG_MODE         0x11 /* Registro de modo de transmisor/receptor. */
+#define MFRC522_REG_TX_CONTROL   0x14 /* Registro de control de antenas TX1/TX2. */
+#define MFRC522_REG_TX_AUTO      0x15 /* Registro para forzar modulacion 100% ASK. */
+#define MFRC522_REG_T_MODE       0x2A /* Registro de configuracion del temporizador interno. */
+#define MFRC522_REG_T_PRESCALER  0x2B /* Registro de preescalador del temporizador interno. */
+#define MFRC522_REG_T_RELOAD_HI  0x2C /* Byte alto de recarga del temporizador. */
+#define MFRC522_REG_T_RELOAD_LO  0x2D /* Byte bajo de recarga del temporizador. */
+#define MFRC522_REG_VERSION      0x37 /* Registro de version del chip MFRC522 (tipicamente 0x91 o 0x92). */
+
+/* Comandos y codigos PICC (tarjetas MIFARE) del RC522 */
+#define MFRC522_CMD_IDLE         0x00 /* Cancela el comando actual. */
+#define MFRC522_CMD_TRANSCEIVE   0x0C /* Transmite datos por antena y recibe respuesta. */
+#define MFRC522_CMD_SOFT_RESET   0x0F /* Reinicia internamente el chip RC522. */
+#define PICC_CMD_REQA            0x26 /* Solicita tarjetas en campo RF que no estan en HALT. */
+#define PICC_CMD_ANTICOLL_CL1    0x93 /* Comando de anticolision nivel 1 para leer UID. */
 
 #define CLAVE_PULSOS       3        /* Cantidad de pulsaciones requeridas para abrir la cerradura. */
 #define PULSOS_BITACORA    5        /* Cantidad de pulsaciones que muestra la bitacora en vez de contar fallo. */
 #define MAX_BITACORA       10       /* Capacidad maxima de la bitacora circular (indices 0 a 9). */
+#define MAX_AUTORIZADAS    5        /* Cantidad maxima de tarjetas en la lista de autorizadas. */
+#define TAM_UID            15       /* Tamano maximo de cadena UID (incluyendo caracter nulo '\0'). */
 #define VENTANA_CLAVE_MS   3000     /* Duracion en ms de la ventana para completar la clave (3 segundos). */
 #define SEGUNDOS_ABIERTA   3        /* Segundos que permanece abierta la puerta antes de cerrar. */
-#define SEGUNDOS_BLOQUEO   10       /* Segundos de bloqueo tras 3 fallos seguidos. */
+#define SEGUNDOS_BLOQUEO   10       /* Segundos de bloqueo temporal. */
 #define RONDAS_ALARMA      3        /* Rondas de alarma de 3 destellos rapidos antes del bloqueo. */
 #define DESTELLOS_RONDA    3        /* Destellos rapidos por ronda de alarma. */
 #define PAUSA_ALARMA_MS    80       /* Duracion en ms de cada encendido/apagado de alarma rapida. */
@@ -32,7 +66,10 @@
  * PROTOTIPOS DE FUNCIONES (ANTES DE app_main)
  * ============================================================================ */
 static void mostrarLetreroInicial(void);               /* Prototipo: muestra letrero inicial y prepara hardware. */
-static void esperarPrimeraPulsacion(void);             /* Prototipo: espera el primer pulso y a que suelten el boton. */
+static void aMayusculas(char cadena[]);                /* Prototipo: convierte letras minusculas a mayusculas usando 'a' - 'A'. */
+static int leer_tarjeta(char uid[], int tamMax);       /* Prototipo: lee UID de tarjeta RC522 en mayusculas; devuelve 1 si hay o 0 si no. */
+static int tarjetaEstaAutorizada(const char uid[], char autorizadas[][TAM_UID], int totalAutorizadas); /* Prototipo: busca uid con strcmp. */
+static int esperarTarjetaOBoton(char uid[], int tamMax); /* Prototipo: revisa si hay tarjeta; si no, espera y lee el boton. */
 static int contarPulsos(int ventanaMs);                /* Prototipo: cuenta pulsos en ventanaMs y devuelve el total. */
 static void registrarIntento(long horas[], int resultados[], int totalIntentos, long horaMs, int resultado); /* Prototipo: guarda intento en totalIntentos % 10. */
 static void mostrarBitacora(long horas[], int resultados[], int totalIntentos, int totalExitos); /* Prototipo: muestra ultimos 10 intentos en orden y total de exitos. */
@@ -52,11 +89,17 @@ static void iniciar_leds(void);                        /* Prototipo auxiliar: co
 static void iniciar_boton(void);                       /* Prototipo auxiliar: configura pin de boton con pull-down. */
 static int leer_boton(void);                           /* Prototipo auxiliar: lee boton (1 presionado, 0 suelto). */
 static void iniciar_servo(void);                       /* Prototipo auxiliar: configura canal PWM a 50 Hz. */
+static void iniciar_rc522(void);                       /* Prototipo auxiliar: inicializa bus SPI y lector RC522. */
+static void rc522_escribir_reg(uint8_t reg, uint8_t val); /* Prototipo auxiliar: escribe byte en registro del RC522. */
+static uint8_t rc522_leer_reg(uint8_t reg);            /* Prototipo auxiliar: lee byte de registro del RC522. */
+static int rc522_transceive(const uint8_t send_data[], int send_len, uint8_t back_data[], int *back_len_bytes, int tx_last_bits); /* Prototipo auxiliar: intercambia trama RF. */
 static void barridoAbrirSuaveConBarra(void);           /* Prototipo auxiliar: barre 0->90 deg con barra de '#' y %. */
 static void barridoCerrarSuave(void);                   /* Prototipo auxiliar: barre 90->0 deg mas lento. */
 
-/* Estado compartido de fallos consecutivos entre intentos. */
+/* Estado compartido de fallos consecutivos y manejador SPI del lector RC522. */
 static int g_fallos_seguidos = 0;   /* Contador de fallos consecutivos (se reinicia al acertar o tras bloquear). */
+static spi_device_handle_t g_rc522_spi = NULL; /* Manejador del dispositivo SPI del lector RC522. */
+static int g_rc522_listo = 0;       /* Indica si el lector RC522 se inicializo correctamente (1 = si, 0 = no). */
 
 /* ============================================================================
  * FUNCION PRINCIPAL (SE LEE COMO UN INDICE)
@@ -64,44 +107,171 @@ static int g_fallos_seguidos = 0;   /* Contador de fallos consecutivos (se reini
 void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
 {
     /* --- Declaracion de variables y arreglos al inicio de app_main (regla C89) --- */
-    long horas_bitacora[MAX_BITACORA]; /* Arreglo de 10 long para almacenar la hora (en ms) de cada intento. */
-    int resultados_bitacora[MAX_BITACORA]; /* Arreglo de 10 int para almacenar resultado (1 = EXITO, 0 = FALLO). */
-    int total_intentos = 0;         /* Cantidad total de intentos de clave evaluados hasta el momento. */
-    int total_exitos = 0;           /* Reto opcional: cantidad acumulada de intentos exitosos en total. */
-    int pulsos_intento = 0;         /* Total de pulsos detectados en el intento actual. */
+    char uid[TAM_UID];              /* Cadena de 15 caracteres para guardar el UID leido (terminada en '\0'). */
+    char autorizadas[MAX_AUTORIZADAS][TAM_UID] = { /* Lista de hasta 5 UIDs autorizados de 15 caracteres max. */
+        "73A653F6",                 /* Tarjeta NFC valida asignada. */
+        "A1B2C3D4",                 /* UID de ejemplo autorizado adicional. */
+        "11223344",                 /* UID de ejemplo autorizado adicional. */
+        "",                         /* Espacio reservado 4. */
+        ""                          /* Espacio reservado 5. */
+    };                              /* Fin de inicializacion de autorizadas. */
+    int total_autorizadas = 3;      /* Cantidad de UIDs activos actualmente en la lista autorizadas. */
+
+    long horas_bitacora[MAX_BITACORA]; /* Arreglo de 10 long para la hora (ms) de cada intento. */
+    int resultados_bitacora[MAX_BITACORA]; /* Arreglo de 10 int para resultado (1 = EXITO, 0 = FALLO). */
+    int total_intentos = 0;         /* Cantidad total de intentos registrados en la cerradura. */
+    int total_exitos = 0;           /* Reto opcional: total acumulado de intentos exitosos. */
+
+    int hay_tarjeta = 0;            /* Vale 1 si se detecto tarjeta NFC en el ciclo; 0 si no hubo tarjeta. */
+    int autorizada = 0;             /* Vale 1 si el UID leido coincide con alguna tarjeta de autorizadas. */
+    int pulsos_intento = 0;         /* Total de pulsos detectados cuando se usa el boton. */
     long hora_intento = 0;          /* Marca de tiempo en ms tomada al iniciar el intento. */
 
-    mostrarLetreroInicial();        /* 1. Muestra letrero inicial e inicializa hardware. */
+    mostrarLetreroInicial();        /* 1. Muestra letrero e inicializa LEDs, boton, servo y lector RC522. */
 
     while (1) {                     /* 2. Bucle infinito: la cerradura nunca se apaga. */
-        esperarPrimeraPulsacion();  /* 3. Espera la primera pulsacion y a que suelten el boton. */
+        uid[0] = '\0';              /* Limpia la cadena uid asegurando terminador nulo '\0'. */
+        hay_tarjeta = esperarTarjetaOBoton(uid, TAM_UID); /* 3. Revisa primero si hay tarjeta; si no, revisa el boton. */
+
         hora_intento = tiempo_ms(); /* 4. Captura la hora del intento en milisegundos. */
         printf("[INTENTO] ");       /* Prefijo del intento actual. */
         imprimirHora(hora_intento); /* 5. Imprime la hora del intento en formato [hh:mm:ss]. */
         printf("\n");               /* Salto de linea tras imprimir la hora. */
         fflush(stdout);             /* Muestra la hora de inmediato. */
 
-        pulsos_intento = contarPulsos(VENTANA_CLAVE_MS); /* 6. Cuenta pulsos en la ventana y devuelve el total. */
-
-        if (pulsos_intento == PULSOS_BITACORA) { /* 7. Si dan 5 pulsos, muestra la bitacora sin contar un fallo: */
-            printf("[COMANDO] %d pulsos detectados: mostrando bitacora.\n", PULSOS_BITACORA); /* Informa comando de bitacora. */
+        if (hay_tarjeta == 1) {     /* 6. Si se leyo una tarjeta NFC: */
+            aMayusculas(uid);       /* 7. Normaliza el UID a mayusculas ('a' - 'A'). */
+            printf("[NFC] Tarjeta detectada -> UID: %s | Longitud: %u caracteres\n", uid, (unsigned int)strlen(uid)); /* Reto opcional: muestra UID y longitud. */
             fflush(stdout);         /* Imprime de inmediato. */
-            mostrarBitacora(horas_bitacora, resultados_bitacora, total_intentos, total_exitos); /* Muestra bitacora y exitos. */
-        } else if (pulsos_intento == CLAVE_PULSOS) { /* 8. Si acierta con 3 pulsos: */
-            registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, hora_intento, 1); /* Registra exito (1) en total_intentos % 10. */
-            total_intentos++;       /* Incrementa el contador total de intentos registrados. */
-            total_exitos++;         /* Incrementa el contador total de intentos exitosos. */
-            abrirPuerta(SEGUNDOS_ABIERTA); /* 9. Abre suavemente, espera SEGUNDOS_ABIERTA y cierra suave. */
-        } else {                    /* 10. Si falla con otro numero de pulsos (distinto de 3 y de 5): */
-            registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, hora_intento, 0); /* Registra fallo (0) en total_intentos % 10. */
-            total_intentos++;       /* Incrementa el contador total de intentos registrados. */
-            negarAcceso(pulsos_intento); /* 11. Registra fallo consecutivo y bloquea si llega a 3 seguidos. */
-        }                           /* Fin del condicional de decision. */
+
+            autorizada = tarjetaEstaAutorizada(uid, autorizadas, total_autorizadas); /* 8. Verifica con strcmp si esta en autorizadas. */
+            if (autorizada == 1) {  /* 9. Si la tarjeta es autorizada: */
+                printf("[NFC] Tarjeta AUTORIZADA. Abriendo puerta...\n"); /* Informa acceso por tarjeta. */
+                fflush(stdout);     /* Imprime de inmediato. */
+                registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, hora_intento, 1); /* Registra exito (1) en bitacora. */
+                total_intentos++;   /* Incrementa total de intentos. */
+                total_exitos++;     /* Incrementa total de intentos exitosos. */
+                abrirPuerta(SEGUNDOS_ABIERTA); /* Abre suavemente, espera y cierra suavemente. */
+            } else {                /* 10. Si la tarjeta es desconocida: registra 1 solo fallo e inicia bloqueo temporal directo. */
+                printf("[NFC] Tarjeta DESCONOCIDA (%s). Registrando 1 fallo e iniciando bloqueo temporal...\n", uid); /* Informa fallo e inicio de bloqueo. */
+                fflush(stdout);     /* Imprime de inmediato. */
+                registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, hora_intento, 0); /* Registra 1 solo fallo (0) en bitacora. */
+                total_intentos++;   /* Incrementa total de intentos en 1. */
+                gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
+                gpio_set_level(PIN_LED_ROJO, 1); /* Mantiene LED rojo encendido. */
+                moverMotor(0);      /* Asegura posicion cerrada en 0 grados. */
+                bloquear(SEGUNDOS_BLOQUEO, RONDAS_ALARMA); /* Inicia bloqueo temporal directo sin registrar 3 fallos. */
+                g_fallos_seguidos = 0; /* Mantiene limpio el contador de fallos consecutivos tras el bloqueo. */
+            }                       /* Fin del condicional de tarjeta autorizada vs desconocida. */
+        } else {                    /* 11. Si no hubo tarjeta, se evaluo la pulsacion inicial del boton: */
+            pulsos_intento = contarPulsos(VENTANA_CLAVE_MS); /* 12. Cuenta pulsaciones restantes en la ventana de 3 s. */
+
+            if (pulsos_intento == PULSOS_BITACORA) { /* 13. Con 5 pulsos muestra la bitacora sin contar fallo: */
+                printf("[COMANDO] %d pulsos detectados: mostrando bitacora.\n", PULSOS_BITACORA); /* Informa comando de bitacora. */
+                fflush(stdout);     /* Imprime de inmediato. */
+                mostrarBitacora(horas_bitacora, resultados_bitacora, total_intentos, total_exitos); /* Muestra bitacora y total de exitos. */
+            } else if (pulsos_intento == CLAVE_PULSOS) { /* 14. Con 3 pulsos abre la puerta: */
+                registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, hora_intento, 1); /* Registra exito (1) en bitacora. */
+                total_intentos++;   /* Incrementa total de intentos. */
+                total_exitos++;     /* Incrementa total de intentos exitosos. */
+                abrirPuerta(SEGUNDOS_ABIERTA); /* Abre suavemente, espera y cierra suavemente. */
+            } else {                /* 15. Con otro numero de pulsos (ej. 2 o 4) cuenta fallo: */
+                registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, hora_intento, 0); /* Registra fallo (0) en bitacora. */
+                total_intentos++;   /* Incrementa total de intentos. */
+                negarAcceso(pulsos_intento); /* Suma fallo consecutivo y bloquea al 3er fallo seguido. */
+            }                       /* Fin del condicional de pulsos. */
+        }                           /* Fin del condicional tarjeta vs boton. */
     }                               /* Fin del bucle infinito while (1). */
 }                                   /* Fin de app_main. */
 
 /* ============================================================================
- * DEFINICIONES DE FUNCIONES DE BITACORA, CONTROL Y UTILIDAD
+ * FUNCIONES DE CADENAS, NFC Y DECISION (MISION 14)
+ * ============================================================================ */
+
+/*
+ * Ficha de funcion: aMayusculas
+ * Proposito : Convierte todas las letras minusculas ('a'..'z') de una cadena a mayusculas restando 'a' - 'A'.
+ * Entradas  : char cadena[] (cadena terminada en '\0' a modificar en su lugar).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Modifica directamente los caracteres minusculos de cadena[] hasta encontrar '\0'.
+ */
+static void aMayusculas(char cadena[]) /* Normaliza minusculas a mayusculas usando la distancia ASCII 'a' - 'A'. */
+{
+    int i = 0;                      /* Indice para recorrer la cadena caracter por caracter (declarado al inicio). */
+    int diferencia = 'a' - 'A';     /* Distancia numerica entre minuscula y mayuscula en ASCII (32). */
+
+    if (cadena == NULL) {           /* Protege contra puntero nulo. */
+        return;                     /* Sale de la funcion si no hay cadena valida. */
+    }                               /* Fin de validacion de puntero nulo. */
+
+    while (cadena[i] != '\0') {     /* Recorre hasta el caracter terminador nulo '\0'. */
+        if (cadena[i] >= 'a' && cadena[i] <= 'z') { /* Si el caracter actual es una letra minuscula: */
+            cadena[i] = (char)(cadena[i] - diferencia); /* Resta 'a' - 'A' para convertirlo a mayuscula. */
+        }                           /* Fin del condicional de minuscula. */
+        i++;                        /* Avanza al siguiente caracter. */
+    }                               /* Fin del bucle while. */
+}                                   /* Fin de aMayusculas. */
+
+/*
+ * Ficha de funcion: tarjetaEstaAutorizada
+ * Proposito : Compara un UID normalizado contra la lista de UIDs autorizados usando strcmp.
+ * Entradas  : const char uid[], char autorizadas[][TAM_UID], int totalAutorizadas.
+ * Salidas   : int (1 si el UID esta en la lista autorizadas; 0 si no esta).
+ * Efectos   : Ninguno (solo consulta y compara cadenas).
+ */
+static int tarjetaEstaAutorizada(const char uid[], char autorizadas[][TAM_UID], int totalAutorizadas) /* Busca uid con strcmp. */
+{
+    int i = 0;                      /* Indice para recorrer el arreglo de tarjetas autorizadas (declarado al inicio). */
+    char copia_autorizada[TAM_UID]; /* Copia temporal para asegurar que la entrada de la lista este en mayusculas. */
+
+    for (i = 0; i < totalAutorizadas; i++) { /* Revisa cada UID registrado en autorizadas. */
+        if (autorizadas[i][0] != '\0') { /* Si la fila tiene texto y no esta vacia: */
+            snprintf(copia_autorizada, TAM_UID, "%s", autorizadas[i]); /* Copia el UID autorizado de forma segura. */
+            aMayusculas(copia_autorizada); /* Normaliza a mayusculas para comparar sin importar mayus/minus. */
+            if (strcmp(uid, copia_autorizada) == 0) { /* strcmp devuelve 0 cuando ambas cadenas son identicas. */
+                return 1;           /* Retorna 1 indicando que la tarjeta esta autorizada. */
+            }                       /* Fin de coincidencia con strcmp. */
+        }                           /* Fin de verificacion de fila no vacia. */
+    }                               /* Fin del bucle de busqueda. */
+
+    return 0;                       /* Retorna 0 si no se encontro coincidencia en la lista. */
+}                                   /* Fin de tarjetaEstaAutorizada. */
+
+/*
+ * Ficha de funcion: esperarTarjetaOBoton
+ * Proposito : Revisa primero si hay tarjeta NFC; si no hay tarjeta, espera y lee la primera pulsacion del boton.
+ * Entradas  : char uid[], int tamMax.
+ * Salidas   : int (1 si se detecto tarjeta NFC y quedo guardada en uid; 0 si se uso el boton).
+ * Efectos   : Escribe el UID en uid[] si hay tarjeta, o espera a que presionen y suelten el boton si no hay tarjeta.
+ */
+static int esperarTarjetaOBoton(char uid[], int tamMax) /* Revisa tarjeta primero; si no hay, espera boton. */
+{
+    int boton_actual = 0;           /* Lectura actual del boton (declarada al inicio del bloque). */
+
+    printf("[ESPERA] Acerca tarjeta NFC o presiona el boton (%d pulsos = abrir, %d = bitacora)...\n", CLAVE_PULSOS, PULSOS_BITACORA); /* Avisa espera. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    while (1) {                     /* Espera hasta detectar una tarjeta o una pulsacion del boton. */
+        if (leer_tarjeta(uid, tamMax) == 1) { /* 1ro: revisa si hay tarjeta presente en el lector RC522. */
+            return 1;               /* Devuelve 1 indicando que el evento vino por tarjeta NFC. */
+        }                           /* Fin de comprobacion de tarjeta. */
+
+        boton_actual = leer_boton(); /* 2do: si no hay tarjeta, revisa el estado del boton. */
+        if (boton_actual == 1) {    /* Si el boton fue presionado (nivel 1): */
+            esperar_ms(30);         /* Antirrebote tras pulsar. */
+            while (leer_boton() == 1) { /* Espera a que suelten el boton para no contar una pulsacion larga varias veces. */
+                esperar_ms(20);     /* Pausa breve mientras sigue presionado. */
+            }                       /* Fin de espera a soltar. */
+            esperar_ms(30);         /* Antirrebote tras soltar. */
+            return 0;               /* Devuelve 0 indicando que se inicio por boton (pulso 1 ya hecho). */
+        }                           /* Fin de deteccion de boton. */
+
+        esperar_ms(40);             /* Pausa breve entre sondeos de tarjeta y boton. */
+    }                               /* Fin de while (1). */
+}                                   /* Fin de esperarTarjetaOBoton. */
+
+/* ============================================================================
+ * FUNCIONES DE BITACORA, CONTROL Y UTILIDAD
  * ============================================================================ */
 
 /*
@@ -111,14 +281,14 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
  * Salidas   : Ninguna (void).
  * Efectos   : Modifica directamente los arreglos horas[] y resultados[] en la posicion totalIntentos % 10.
  */
-static void registrarIntento(long horas[], int resultados[], int totalIntentos, long horaMs, int resultado) /* Guarda intento en posicion totalIntentos % 10. */
+static void registrarIntento(long horas[], int resultados[], int totalIntentos, long horaMs, int resultado) /* Guarda intento en totalIntentos % 10. */
 {
-    int indice = totalIntentos % MAX_BITACORA; /* Calcula indice circular entre 0 y 9; sobrescribe el mas viejo al llenarse. */
+    int indice = totalIntentos % MAX_BITACORA; /* Calcula indice circular entre 0 y 9; sobrescribe el mas viejo. */
 
-    horas[indice] = horaMs;         /* Guarda la hora en ms del intento en el arreglo de horas. */
-    resultados[indice] = resultado; /* Guarda 1 (EXITO) o 0 (FALLO) en el arreglo de resultados. */
+    horas[indice] = horaMs;         /* Guarda la hora en ms del intento. */
+    resultados[indice] = resultado; /* Guarda 1 (EXITO) o 0 (FALLO). */
 
-    printf("[BITACORA] Guardado en indice %d (total registrados: %d).\n", indice, totalIntentos + 1); /* Confirma posicion en bitacora. */
+    printf("[BITACORA] Guardado en indice %d (total registrados: %d).\n", indice, totalIntentos + 1); /* Confirma registro. */
     fflush(stdout);                 /* Imprime de inmediato. */
 }                                   /* Fin de registrarIntento. */
 
@@ -129,46 +299,46 @@ static void registrarIntento(long horas[], int resultados[], int totalIntentos, 
  * Salidas   : Ninguna (void).
  * Efectos   : Escribe el listado de la bitacora y el total de exitos en stdout con fflush(stdout).
  */
-static void mostrarBitacora(long horas[], int resultados[], int totalIntentos, int totalExitos) /* Muestra ultimos 10 intentos en orden y exitos. */
+static void mostrarBitacora(long horas[], int resultados[], int totalIntentos, int totalExitos) /* Muestra ultimos 10 intentos y total de exitos. */
 {
     int cantidad_a_mostrar = 0;     /* Cantidad de registros validos a imprimir (maximo 10). */
     int indice_mas_viejo = 0;       /* Indice inicial del elemento mas antiguo dentro de la ventana de 10. */
     int k = 0;                      /* Contador de pasos del ciclo (0 hasta cantidad_a_mostrar - 1). */
     int idx_actual = 0;             /* Indice real dentro de los arreglos de tamano 10. */
 
-    printf("\n=== BITACORA DE INTENTOS (ULTIMOS %d) ===\n", MAX_BITACORA); /* Encabezado de bitacora. */
-    printf("Total de intentos exitosos: %d\n", totalExitos); /* Reto opcional: muestra total de exitos acumulados. */
-    fflush(stdout);                 /* Imprime encabezado de inmediato. */
+    printf("\n=== BITACORA DE INTENTOS (ULTIMOS %d) ===\n", MAX_BITACORA); /* Encabezado. */
+    printf("Total de intentos exitosos: %d\n", totalExitos); /* Reto opcional: total acumulado de exitos. */
+    fflush(stdout);                 /* Imprime de inmediato. */
 
-    if (totalIntentos <= 0) {       /* Si aun no se ha registrado ningun intento: */
-        printf("  (Sin intentos registrados todavia)\n"); /* Avisa que la bitacora esta vacia. */
-        printf("=========================================\n\n"); /* Cierre visual. */
+    if (totalIntentos <= 0) {       /* Si no hay intentos registrados aun: */
+        printf("  (Sin intentos registrados todavia)\n"); /* Avisa bitacora vacia. */
+        printf("=========================================\n\n"); /* Cierre. */
         fflush(stdout);             /* Imprime de inmediato. */
         return;                     /* Sale de mostrarBitacora. */
-    }                               /* Fin del caso sin intentos. */
+    }                               /* Fin del caso vacio. */
 
-    if (totalIntentos < MAX_BITACORA) { /* Si hay menos de 10 intentos guardados: */
-        cantidad_a_mostrar = totalIntentos; /* Muestra todos los que existen. */
-        indice_mas_viejo = 0;       /* El primero guardado esta en el indice 0. */
+    if (totalIntentos < MAX_BITACORA) { /* Si hay menos de 10 intentos: */
+        cantidad_a_mostrar = totalIntentos; /* Muestra todos los existentes. */
+        indice_mas_viejo = 0;       /* Empieza desde el indice 0. */
     } else {                        /* Si ya hubo 10 o mas intentos (por ejemplo 12): */
-        cantidad_a_mostrar = MAX_BITACORA; /* Solo muestra los ultimos 10. */
-        indice_mas_viejo = totalIntentos % MAX_BITACORA; /* El mas viejo de los ultimos 10 es el que sigue a sobrescribirse. */
+        cantidad_a_mostrar = MAX_BITACORA; /* Muestra los ultimos 10. */
+        indice_mas_viejo = totalIntentos % MAX_BITACORA; /* El mas viejo de los ultimos 10 es el proximo a sobrescribirse. */
     }                               /* Fin del calculo de rango. */
 
-    for (k = 0; k < cantidad_a_mostrar; k++) { /* Recorre desde el mas antiguo de la ventana hasta el mas reciente. */
-        idx_actual = (indice_mas_viejo + k) % MAX_BITACORA; /* Avanza circularmente por los indices 0..9. */
-        printf("  #%d [slot %d] ", k + 1, idx_actual); /* Muestra numero de orden en la lista y slot del arreglo. */
-        imprimirHora(horas[idx_actual]); /* Imprime la hora guardada en formato [hh:mm:ss]. */
-        if (resultados[idx_actual] == 1) { /* Si el resultado guardado fue exito (1): */
-            printf(" -> EXITO\n");  /* Indica intento exitoso. */
-        } else {                    /* Si el resultado guardado fue fallo (0): */
-            printf(" -> FALLO\n");   /* Indica intento fallido. */
+    for (k = 0; k < cantidad_a_mostrar; k++) { /* Recorre en orden cronologico del mas viejo al mas reciente. */
+        idx_actual = (indice_mas_viejo + k) % MAX_BITACORA; /* Avanza circularmente en 0..9. */
+        printf("  #%d [slot %d] ", k + 1, idx_actual); /* Muestra posicion en lista y slot. */
+        imprimirHora(horas[idx_actual]); /* Imprime hora [hh:mm:ss]. */
+        if (resultados[idx_actual] == 1) { /* Si el resultado fue exito (1): */
+            printf(" -> EXITO\n");  /* Indica exito. */
+        } else {                    /* Si el resultado fue fallo (0): */
+            printf(" -> FALLO\n");   /* Indica fallo. */
         }                           /* Fin del condicional de resultado. */
-        fflush(stdout);             /* Muestra cada fila al instante. */
-    }                               /* Fin del bucle de impresion. */
+        fflush(stdout);             /* Imprime cada fila al instante. */
+    }                               /* Fin del ciclo. */
 
-    printf("=========================================\n\n"); /* Linea de cierre de la bitacora. */
-    fflush(stdout);                 /* Imprime cierre de inmediato. */
+    printf("=========================================\n\n"); /* Cierre de bitacora. */
+    fflush(stdout);                 /* Imprime de inmediato. */
 }                                   /* Fin de mostrarBitacora. */
 
 /*
@@ -192,9 +362,9 @@ static int pulsoDesdeAngulo(int angulo) /* UNICA formula del servo en todo el pr
  */
 static void moverMotor(int angulo)  /* Mueve el servomotor usando exclusivamente pulsoDesdeAngulo(angulo). */
 {
-    int pulso_us = pulsoDesdeAngulo(angulo); /* Obtiene microsegundos usando la unica formula del servo. */
-    uint32_t duty = (uint32_t)pulso_us * 16383U / 20000U; /* Convierte microsegundos (en ciclo de 20000 us) a 14 bits. */
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty); /* Carga el pulso calculado en el canal PWM. */
+    int pulso_us = pulsoDesdeAngulo(angulo); /* Obtiene microsegundos con la formula unificada. */
+    uint32_t duty = (uint32_t)pulso_us * 16383U / 20000U; /* Convierte microsegundos a ciclo de trabajo de 14 bits. */
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty); /* Carga el pulso en el canal PWM. */
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0); /* Aplica el pulso en el pin del servo. */
 }                                   /* Fin de moverMotor. */
 
@@ -292,7 +462,7 @@ static void imprimirHora(long ms)   /* Formatea "ms" en [hh:mm:ss] y lo imprime.
 
 /*
  * Ficha de funcion: mostrarLetreroInicial
- * Proposito : Imprime el letrero de la mision, inicializa LEDs, boton y servo, y deja la puerta cerrada en 0 deg.
+ * Proposito : Imprime el letrero de la mision, inicializa LEDs, boton, servo y lector RC522, y deja cerrada en 0 deg.
  * Entradas  : Ninguna (void).
  * Salidas   : Ninguna (void).
  * Efectos   : Reinicia g_fallos_seguidos, configura perifericos y enciende el LED rojo.
@@ -301,42 +471,17 @@ static void mostrarLetreroInicial(void) /* Inicializa hardware y muestra letrero
 {
     g_fallos_seguidos = 0;          /* Reinicia contador de fallos consecutivos al arrancar. */
 
-    printf("=== CERRADURA NFC - MISION 13 (BITACORA) ===\n"); /* Letrero inicial. */
+    printf("=== CERRADURA NFC - MISION 14 (LECTURA NFC) ===\n"); /* Letrero inicial. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     iniciar_leds();                 /* Configura LED verde y LED rojo. */
     iniciar_boton();                /* Configura el boton. */
     iniciar_servo();                /* Configura el servomotor PWM. */
+    iniciar_rc522();                /* Configura bus SPI y lector RC522. */
 
     gpio_set_level(PIN_LED_ROJO, 1); /* Enciende LED rojo indicando estado inicial cerrado. */
     moverMotor(0);                  /* Mueve servo a 0 grados usando moverMotor(). */
 }                                   /* Fin de mostrarLetreroInicial. */
-
-/*
- * Ficha de funcion: esperarPrimeraPulsacion
- * Proposito : Espera con do-while a que presionen el boton y luego espera a que lo suelten.
- * Entradas  : Ninguna (void).
- * Salidas   : Ninguna (void).
- * Efectos   : Deja el boton libre tras detectar la primera pulsacion valida.
- */
-static void esperarPrimeraPulsacion(void) /* Espera primer pulso y liberacion del boton. */
-{
-    int boton_actual = 0;           /* Lectura actual del boton (declarada al inicio del bloque). */
-
-    printf("[ESPERA] Presiona el boton para iniciar (%d pulsos = abrir, %d pulsos = bitacora)...\n", CLAVE_PULSOS, PULSOS_BITACORA); /* Avisa espera. */
-    fflush(stdout);                 /* Imprime de inmediato. */
-
-    do {                            /* Repite hasta detectar boton presionado (nivel 1). */
-        boton_actual = leer_boton(); /* Lee estado del boton. */
-        esperar_ms(20);             /* Pausa breve. */
-    } while (boton_actual == 0);    /* Continua mientras no este presionado (0). */
-
-    esperar_ms(30);                 /* Antirrebote tras pulsar. */
-    while (leer_boton() == 1) {     /* Espera a que suelten el boton para no contar una pulsacion larga varias veces. */
-        esperar_ms(20);             /* Pausa breve mientras sigue presionado. */
-    }                               /* Fin de espera a soltar. */
-    esperar_ms(30);                 /* Antirrebote tras soltar. */
-}                                   /* Fin de esperarPrimeraPulsacion. */
 
 /*
  * Ficha de funcion: abrirPuerta
@@ -350,7 +495,7 @@ static void abrirPuerta(int segundosAbierta) /* Abre suave, espera segundosAbier
     char estado = 'A';              /* Estado inicial al abrir: 'A' (declarada al inicio del bloque). */
 
     g_fallos_seguidos = 0;          /* Un acierto reinicia la cuenta de fallos consecutivos a 0. */
-    printf("[ACCESO] Clave correcta! Fallos seguidos reiniciados a 0.\n"); /* Confirma clave correcta. */
+    printf("[ACCESO] Acceso concedido! Fallos seguidos reiniciados a 0.\n"); /* Confirma acceso. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     printf("[ACCION] Abriendo cerradura...\n"); /* Informa apertura. */
@@ -382,14 +527,14 @@ static void abrirPuerta(int segundosAbierta) /* Abre suave, espera segundosAbier
 /*
  * Ficha de funcion: negarAcceso
  * Proposito : Suma un fallo consecutivo, mantiene cerrada la puerta y llama a bloquear() al 3er fallo seguido.
- * Entradas  : int pulsosRecibidos (cantidad de pulsos detectados en el intento fallido).
+ * Entradas  : int pulsosRecibidos (cantidad de pulsos del intento por boton).
  * Salidas   : Ninguna (void).
  * Efectos   : Incrementa g_fallos_seguidos, deja LED rojo ON y dispara bloquear() si llega a 3.
  */
-static void negarAcceso(int pulsosRecibidos) /* Registra fallo y dispara bloqueo al 3er fallo seguido. */
+static void negarAcceso(int pulsosRecibidos) /* Registra fallo por boton y dispara bloqueo al 3er fallo seguido. */
 {
     g_fallos_seguidos++;            /* Suma 1 fallo consecutivo. */
-    printf("[DENEGADO] Clave incorrecta (%d pulsos). Fallos seguidos: %d/3.\n\n", pulsosRecibidos, g_fallos_seguidos); /* Informa fallo. */
+    printf("[DENEGADO] Acceso negado (pulsos: %d). Fallos seguidos: %d/3.\n\n", pulsosRecibidos, g_fallos_seguidos); /* Informa fallo. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
@@ -418,7 +563,7 @@ static void bloquear(int segundosBloqueo, int rondasAlarma) /* Alarma parametriz
     gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
     moverMotor(0);                  /* Mantiene el servo en 0 grados. */
 
-    printf("[ALARMA] 3 fallos seguidos! Activando alarma (%d rondas x %d destellos rapidos)...\n", rondasAlarma, DESTELLOS_RONDA); /* Avisa alarma. */
+    printf("[ALARMA] Activando alarma (%d rondas x %d destellos rapidos)...\n", rondasAlarma, DESTELLOS_RONDA); /* Avisa alarma. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     for (ronda = 1; ronda <= rondasAlarma; ronda++) { /* Ciclo externo: "rondasAlarma" rondas. */
@@ -556,6 +701,263 @@ static void iniciar_servo(void)     /* Configura PWM a 50 Hz para el servo. */
     };                              /* Fin de canal_conf. */
     ledc_channel_config(&canal_conf); /* Aplica configuracion de canal. */
 }                                   /* Fin de iniciar_servo. */
+
+/*
+ * Ficha de funcion: rc522_escribir_reg
+ * Proposito : Escribe un byte en un registro interno del lector MFRC522 por SPI.
+ * Entradas  : uint8_t reg (direccion de registro), uint8_t val (valor de 8 bits a escribir).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Envia una trama SPI de escritura hacia el chip RC522.
+ */
+static void rc522_escribir_reg(uint8_t reg, uint8_t val) /* Escribe valor en registro del RC522. */
+{
+    uint8_t tx[2];                  /* Buffer de 2 bytes: direccion formateada y dato (declarado al inicio). */
+    spi_transaction_t trans;        /* Estructura de transaccion SPI. */
+
+    tx[0] = (uint8_t)((reg << 1) & 0x7E); /* En RC522, bit 0 en 0 indica escritura y bits 6..1 son la direccion. */
+    tx[1] = val;                    /* Byte de datos a escribir. */
+
+    memset(&trans, 0, sizeof(trans)); /* Limpia estructura de transaccion. */
+    trans.length = 16;              /* Longitud de la transaccion en bits (2 bytes * 8 bits). */
+    trans.tx_buffer = tx;           /* Apunta al buffer de transmision. */
+
+    if (g_rc522_spi != NULL) {      /* Verifica que el dispositivo SPI este inicializado. */
+        spi_device_polling_transmit(g_rc522_spi, &trans); /* Ejecuta transferencia SPI sincrona. */
+    }                               /* Fin de verificacion de manejador SPI. */
+}                                   /* Fin de rc522_escribir_reg. */
+
+/*
+ * Ficha de funcion: rc522_leer_reg
+ * Proposito : Lee un byte de un registro interno del lector MFRC522 por SPI.
+ * Entradas  : uint8_t reg (direccion de registro a leer).
+ * Salidas   : uint8_t (byte leido del registro, o 0x00 si no hay comunicacion).
+ * Efectos   : Envia direccion de lectura por SPI y recibe el byte de respuesta.
+ */
+static uint8_t rc522_leer_reg(uint8_t reg) /* Lee un byte de registro del RC522. */
+{
+    uint8_t tx[2];                  /* Buffer de salida: direccion con bit 0 en 1 (lectura) y byte dummy (declarado al inicio). */
+    uint8_t rx[2];                  /* Buffer de entrada para recibir la respuesta del RC522. */
+    spi_transaction_t trans;        /* Estructura de transaccion SPI. */
+
+    tx[0] = (uint8_t)(((reg << 1) & 0x7E) | 0x80); /* Bit 7 en 1 indica lectura en el protocolo SPI del RC522. */
+    tx[1] = 0x00;                   /* Byte dummy para generar los pulsos de reloj de lectura. */
+    rx[0] = 0x00;                   /* Inicializa byte recibido 0. */
+    rx[1] = 0x00;                   /* Inicializa byte recibido 1. */
+
+    memset(&trans, 0, sizeof(trans)); /* Limpia estructura de transaccion. */
+    trans.length = 16;              /* 16 bits (2 bytes). */
+    trans.tx_buffer = tx;           /* Buffer de envio. */
+    trans.rx_buffer = rx;           /* Buffer de recepcion. */
+
+    if (g_rc522_spi != NULL) {      /* Si el dispositivo SPI esta listo: */
+        if (spi_device_polling_transmit(g_rc522_spi, &trans) == ESP_OK) { /* Transmite y recibe por SPI: */
+            return rx[1];           /* Devuelve el byte leido del registro. */
+        }                           /* Fin de comprobacion ESP_OK. */
+    }                               /* Fin de verificacion de manejador SPI. */
+    return 0x00;                    /* Devuelve 0x00 si falla la comunicacion. */
+}                                   /* Fin de rc522_leer_reg. */
+
+/*
+ * Ficha de funcion: iniciar_rc522
+ * Proposito : Configura el bus SPI, el pin RST, lee VersionReg (0x37) y prepara los registros del lector RC522.
+ * Entradas  : Ninguna (void).
+ * Salidas   : Ninguna (void).
+ * Efectos   : Inicializa bus SPI2_HOST, g_rc522_spi, antena RF y g_rc522_listo.
+ */
+static void iniciar_rc522(void)     /* Inicializa bus SPI, verifica version del chip y configura RC522. */
+{
+    spi_bus_config_t bus_cfg;       /* Configuracion del bus SPI (declarada al inicio). */
+    spi_device_interface_config_t dev_cfg; /* Configuracion del esclavo RC522. */
+    uint8_t tx_ctrl = 0;            /* Valor actual del registro TX_CONTROL. */
+    uint8_t version = 0;            /* Valor leido del registro de version 0x37. */
+
+    gpio_reset_pin(PIN_RC522_RST);  /* Reinicia pin RST del RC522. */
+    gpio_set_direction(PIN_RC522_RST, GPIO_MODE_OUTPUT); /* Configura RST como salida. */
+    gpio_set_level(PIN_RC522_RST, 0); /* Mantiene RST en bajo brevemente para reset fisico. */
+    esperar_ms(20);                 /* Espera 20 ms. */
+    gpio_set_level(PIN_RC522_RST, 1); /* Saca al RC522 de reset fisico. */
+    esperar_ms(50);                 /* Espera estabilizacion del chip. */
+
+    memset(&bus_cfg, 0, sizeof(bus_cfg)); /* Limpia configuracion del bus SPI. */
+    bus_cfg.mosi_io_num = PIN_RC522_MOSI; /* Pin MOSI. */
+    bus_cfg.miso_io_num = PIN_RC522_MISO; /* Pin MISO. */
+    bus_cfg.sclk_io_num = PIN_RC522_SCK; /* Pin SCK. */
+    bus_cfg.quadwp_io_num = -1;     /* No se usa QuadWP. */
+    bus_cfg.quadhd_io_num = -1;     /* No se usa QuadHD. */
+    bus_cfg.max_transfer_sz = 64;   /* Tamano maximo de transferencia en bytes. */
+
+    if (spi_bus_initialize(SPI2_HOST, &bus_cfg, SPI_DMA_DISABLED) != ESP_OK) { /* Inicializa bus SPI2: */
+        printf("[NFC] Aviso: no se pudo iniciar bus SPI para RC522.\n"); /* Informa si fallo el bus. */
+        fflush(stdout);             /* Imprime de inmediato. */
+        g_rc522_listo = 0;          /* Marca lector como no listo. */
+        return;                     /* Sale de iniciar_rc522. */
+    }                               /* Fin de comprobacion de bus SPI. */
+
+    memset(&dev_cfg, 0, sizeof(dev_cfg)); /* Limpia configuracion del dispositivo RC522. */
+    dev_cfg.clock_speed_hz = 1000000; /* Velocidad segura de 1 MHz para RC522. */
+    dev_cfg.mode = 0;               /* Modo SPI 0 (CPOL=0, CPHA=0) requerido por MFRC522. */
+    dev_cfg.spics_io_num = PIN_RC522_CS; /* Pin CS/SDA del RC522. */
+    dev_cfg.queue_size = 1;         /* Cola de 1 transaccion. */
+
+    if (spi_bus_add_device(SPI2_HOST, &dev_cfg, &g_rc522_spi) != ESP_OK) { /* Registra RC522 en bus SPI: */
+        printf("[NFC] Aviso: no se pudo registrar dispositivo RC522.\n"); /* Informa fallo. */
+        fflush(stdout);             /* Imprime de inmediato. */
+        g_rc522_listo = 0;          /* Marca como no listo. */
+        return;                     /* Sale de iniciar_rc522. */
+    }                               /* Fin de registro de dispositivo. */
+
+    rc522_escribir_reg(MFRC522_REG_COMMAND, MFRC522_CMD_SOFT_RESET); /* Envia soft reset al MFRC522. */
+    esperar_ms(50);                 /* Espera a que termine el reset interno. */
+
+    version = rc522_leer_reg(MFRC522_REG_VERSION); /* Lee registro de version 0x37 para comprobar enlace SPI. */
+    printf("[NFC] VersionReg (0x37) = 0x%02X\n", (unsigned int)version); /* Muestra version detectada. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    if (version == 0x00 || version == 0xFF) { /* Si devuelve 0x00 o 0xFF, no hay respuesta valida por SPI/RST/3.3V: */
+        printf("[NFC] Aviso: RC522 no responde en SPI (revisa 3.3V, GND, SDA=5, SCK=18, MOSI=23, MISO=19, RST=22).\n"); /* Diagnostico de conexion. */
+        fflush(stdout);             /* Imprime de inmediato. */
+        g_rc522_listo = 0;          /* Evita sondeos RF inutiles si el chip no responde. */
+        return;                     /* Sale de iniciar_rc522. */
+    }                               /* Fin de verificacion de version. */
+
+    rc522_escribir_reg(MFRC522_REG_T_MODE, 0x8D); /* Configura temporizador automatico del RC522. */
+    rc522_escribir_reg(MFRC522_REG_T_PRESCALER, 0x3E); /* Preescalador del temporizador. */
+    rc522_escribir_reg(MFRC522_REG_T_RELOAD_LO, 30); /* Byte bajo de recarga del timer. */
+    rc522_escribir_reg(MFRC522_REG_T_RELOAD_HI, 0); /* Byte alto de recarga del timer. */
+    rc522_escribir_reg(MFRC522_REG_TX_AUTO, 0x40); /* Fuerza modulacion 100% ASK. */
+    rc522_escribir_reg(MFRC522_REG_MODE, 0x3D); /* Valor inicial de CRC 0x6363. */
+
+    tx_ctrl = rc522_leer_reg(MFRC522_REG_TX_CONTROL); /* Lee estado actual de las antenas. */
+    if ((tx_ctrl & 0x03) != 0x03) { /* Si las antenas TX1 y TX2 no estan activas: */
+        rc522_escribir_reg(MFRC522_REG_TX_CONTROL, (uint8_t)(tx_ctrl | 0x03)); /* Enciende antenas TX1 y TX2. */
+    }                               /* Fin de activacion de antena. */
+
+    g_rc522_listo = 1;              /* Marca el lector RC522 como listo para leer tarjetas. */
+    printf("[NFC] Lector RC522 listo en SPI (CS=%d, RST=%d).\n", (int)PIN_RC522_CS, (int)PIN_RC522_RST); /* Confirma inicio. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+}                                   /* Fin de iniciar_rc522. */
+
+/*
+ * Ficha de funcion: rc522_transceive
+ * Proposito : Envia una trama de bytes por la antena RF del RC522 y espera respuesta usando esp_timer_get_time().
+ * Entradas  : const uint8_t send_data[], int send_len, uint8_t back_data[], int *back_len_bytes, int tx_last_bits.
+ * Salidas   : int (1 si recibio respuesta valida sin error; 0 si no hubo tarjeta o hubo timeout).
+ * Efectos   : Escribe y lee registros FIFO y de interrupcion del MFRC522.
+ */
+static int rc522_transceive(const uint8_t send_data[], int send_len, uint8_t back_data[], int *back_len_bytes, int tx_last_bits) /* Intercambia trama RF con espera en us. */
+{
+    int i = 0;                      /* Contador de bucle (declarado al inicio). */
+    int64_t inicio_us = 0;          /* Marca de tiempo en microsegundos al iniciar la espera. */
+    int respondio = 0;              /* Vale 1 si llego interrupcion de recepcion o fin de comando. */
+    uint8_t irq = 0;                /* Bandera de interrupcion del RC522. */
+    uint8_t n = 0;                  /* Cantidad de bytes en FIFO. */
+    uint8_t last_bits = 0;          /* Bits validos en el ultimo byte recibido. */
+
+    if (g_rc522_listo == 0 || back_len_bytes == NULL) { /* Verifica que el lector este listo y puntero valido: */
+        return 0;                   /* Retorna 0 si no se puede transmitir. */
+    }                               /* Fin de validacion previa. */
+
+    *back_len_bytes = 0;            /* Inicializa bytes recibidos en 0. */
+
+    rc522_escribir_reg(MFRC522_REG_COM_IEN, 0x80 | 0x20 | 0x10); /* Habilita interrupciones RxIRq y IdleIRq. */
+    rc522_escribir_reg(MFRC522_REG_COM_IRQ, 0x7F); /* Limpia banderas de interrupcion pendientes. */
+    rc522_escribir_reg(MFRC522_REG_CONTROL, 0x80); /* FlushFIFO: limpia el buffer FIFO del RC522. */
+    rc522_escribir_reg(MFRC522_REG_COMMAND, MFRC522_CMD_IDLE); /* Pone el chip en estado IDLE. */
+
+    for (i = 0; i < send_len; i++) { /* Carga cada byte a transmitir en el FIFO: */
+        rc522_escribir_reg(MFRC522_REG_FIFO_DATA, send_data[i]); /* Escribe byte en FIFO. */
+    }                               /* Fin de carga de FIFO. */
+
+    rc522_escribir_reg(MFRC522_REG_BIT_FRAMING, (uint8_t)(tx_last_bits & 0x07)); /* Configura bits del ultimo byte (7 para REQA, 0 para completo). */
+    rc522_escribir_reg(MFRC522_REG_COMMAND, MFRC522_CMD_TRANSCEIVE); /* Inicia transmision y recepcion RF. */
+    rc522_escribir_reg(MFRC522_REG_BIT_FRAMING, (uint8_t)(0x80 | (tx_last_bits & 0x07))); /* StartSend=1 para disparar el envio. */
+
+    inicio_us = esp_timer_get_time(); /* Captura instante inicial en microsegundos. */
+    while ((esp_timer_get_time() - inicio_us) < 25000LL) { /* Espera hasta 25 ms con temporizador de alta precision: */
+        irq = rc522_leer_reg(MFRC522_REG_COM_IRQ); /* Lee registro de interrupciones. */
+        if ((irq & 0x30) != 0) {    /* RxIRq (0x20) o IdleIRq (0x10) indican respuesta recibida: */
+            respondio = 1;          /* Marca que hubo respuesta. */
+            break;                  /* Sale del bucle de espera. */
+        }                           /* Fin de comprobacion de interrupcion. */
+    }                               /* Fin de espera en microsegundos. */
+
+    rc522_escribir_reg(MFRC522_REG_BIT_FRAMING, 0x00); /* Restaura TxLastBits a 0 para siguientes tramas. */
+
+    if (respondio == 0 || (irq & 0x01) != 0) { /* Si no respondio en 25 ms o hubo timeout del timer interno: */
+        return 0;                   /* Indica que no hay tarjeta respondiendo. */
+    }                               /* Fin de verificacion de respuesta. */
+
+    n = rc522_leer_reg(MFRC522_REG_FIFO_LEVEL); /* Lee cuantos bytes llegaron al FIFO. */
+    last_bits = (uint8_t)(rc522_leer_reg(MFRC522_REG_CONTROL) & 0x07); /* Lee bits validos del ultimo byte. */
+
+    if (n > 0) {                    /* Si hay bytes disponibles en el FIFO: */
+        int bytes_a_leer = (int)n;  /* Cantidad de bytes a extraer. */
+        if (bytes_a_leer > 16) {    /* Limita al tamano maximo de back_data. */
+            bytes_a_leer = 16;      /* Evita desbordamiento de buffer. */
+        }                           /* Fin de limite de tamano. */
+        for (i = 0; i < bytes_a_leer; i++) { /* Extrae cada byte del FIFO: */
+            back_data[i] = rc522_leer_reg(MFRC522_REG_FIFO_DATA); /* Lee byte de respuesta. */
+        }                           /* Fin de lectura de FIFO. */
+        if (last_bits != 0) {       /* Calcula cantidad total de bits recibidos si aplica. */
+            *back_len_bytes = ((int)n - 1) * 8 + (int)last_bits; /* Convierte bytes y bits parciales a bits. */
+        } else {                    /* Si todos los bytes estan completos: */
+            *back_len_bytes = (int)n * 8; /* Convierte bytes a bits. */
+        }                           /* Fin de calculo de longitud. */
+        return 1;                   /* Indica respuesta recibida correctamente. */
+    }                               /* Fin de lectura con n > 0. */
+
+    return 0;                       /* Devuelve 0 si no hubo bytes en FIFO. */
+}                                   /* Fin de rc522_transceive. */
+
+/*
+ * Ficha de funcion: leer_tarjeta
+ * Proposito : Detecta si hay una tarjeta NFC en el RC522, obtiene su UID en mayusculas y lo guarda en uid[].
+ * Entradas  : char uid[] (buffer de salida), int tamMax (capacidad maxima de uid[], ej. 15).
+ * Salidas   : int (1 si se leyo una tarjeta y se guardo su UID; 0 si no hay tarjeta presente).
+ * Efectos   : Escribe el UID hexadecimal en mayusculas (con '\0' al final) en uid[] cuando hay tarjeta.
+ */
+static int leer_tarjeta(char uid[], int tamMax) /* Lee UID de tarjeta RC522 en mayusculas; devuelve 1 si hay tarjeta o 0 si no. */
+{
+    uint8_t reqa[1];                /* Comando REQA de 1 byte (declarado al inicio). */
+    uint8_t tag_type[2];            /* Respuesta ATQA de la tarjeta. */
+    int back_bits = 0;              /* Bits recibidos en la respuesta. */
+    uint8_t anticoll[2];            /* Comando de anticolision CL1 (0x93, 0x20). */
+    uint8_t ser_num[5];             /* 4 bytes de UID + 1 byte BCC (XOR de verificacion). */
+    int pos = 0;                    /* Posicion actual en la cadena uid[]. */
+    int i = 0;                      /* Contador de bytes del UID. */
+
+    if (uid == NULL || tamMax <= 1 || g_rc522_listo == 0) { /* Verifica parametros y estado del lector: */
+        return 0;                   /* Retorna 0 si no es posible leer. */
+    }                               /* Fin de validacion. */
+
+    reqa[0] = PICC_CMD_REQA;        /* Prepara comando REQA (0x26) para detectar tarjetas. */
+    if (rc522_transceive(reqa, 1, tag_type, &back_bits, 7) == 0) { /* REQA usa 7 bits; si no responde, no hay tarjeta: */
+        return 0;                   /* Retorna 0 (sin tarjeta en campo RF). */
+    }                               /* Fin de comprobacion REQA. */
+
+    anticoll[0] = PICC_CMD_ANTICOLL_CL1; /* Comando anticolision nivel 1 (0x93). */
+    anticoll[1] = 0x20;             /* NVB = 0x20 (solicita el UID completo de 4 bytes). */
+    if (rc522_transceive(anticoll, 2, ser_num, &back_bits, 0) == 0 || back_bits < 40) { /* Lee UID + BCC (40 bits): */
+        printf("[NFC] Aviso: tarjeta detectada en REQA pero fallo anticolision (bits=%d).\n", back_bits); /* Diagnostico de anticolision. */
+        fflush(stdout);             /* Imprime de inmediato. */
+        return 0;                   /* Retorna 0 si no se pudo leer el UID completo. */
+    }                               /* Fin de anticolision. */
+
+    if ((uint8_t)(ser_num[0] ^ ser_num[1] ^ ser_num[2] ^ ser_num[3]) != ser_num[4]) { /* Verifica byte BCC: */
+        printf("[NFC] Aviso: error de checksum BCC al leer UID.\n"); /* Diagnostico de checksum. */
+        fflush(stdout);             /* Imprime de inmediato. */
+        return 0;                   /* Descarta lectura si el checksum BCC no coincide. */
+    }                               /* Fin de verificacion BCC. */
+
+    uid[0] = '\0';                  /* Inicia cadena vacia. */
+    for (i = 0; i < 4 && (pos + 2) < tamMax; i++) { /* Convierte los 4 bytes del UID a texto hexadecimal: */
+        pos += snprintf(&uid[pos], (size_t)(tamMax - pos), "%02X", ser_num[i]); /* Escribe 2 caracteres hex por byte. */
+    }                               /* Fin de formateo hexadecimal. */
+    uid[tamMax - 1] = '\0';         /* Garantiza terminador nulo '\0' dentro de tamMax. */
+    aMayusculas(uid);               /* Asegura que el UID quede en mayusculas. */
+
+    return 1;                       /* Retorna 1 indicando que se leyo una tarjeta valida. */
+}                                   /* Fin de leer_tarjeta. */
 
 /*
  * Ficha de funcion: barridoAbrirSuaveConBarra
