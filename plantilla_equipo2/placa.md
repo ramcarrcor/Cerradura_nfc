@@ -50,18 +50,31 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 ![Misiones](mision_2.jpg) 
 ```mermaid
 flowchart TD
-    A([Inicio]) --> B[/Mostrar datos iniciales y mantener cerrada/]
-    B --> C[Hacer 3 parpadeos verdes de medio segundo y abrir con el motor en 1 segundo]
-    C --> D{¿Funcionaron bien el parpadeo y la apertura?}
-    D -- No --> E[Revisar conexión y funcionamiento]
+    A([Inicio]) --> B[/Mostrar inicio, usuarios y cerrar motor/]
+    B --> C{¿Se detectó tarjeta?}
+    C -- Sí --> D{¿Está en modo registro y es nueva?}
+    D -- Sí --> E[Registrar tarjeta y avisar con luces]
     E --> C
-    D -- Sí --> F[/Indicar abierta por unos segundos/]
-    F --> G[Cerrar con el motor en 1 segundo y encender indicador rojo]
-    G --> H{¿Cerró bien y encendió el rojo?}
-    H -- No --> I[Revisar cierre y señal roja]
-    I --> G
-    H -- Sí --> J[/Indicar cerrada y mostrar fin/]
-    J --> K([Fin])
+    D -- No --> F{¿Tarjeta registrada?}
+    F -- Sí --> G[Abrir puerta con motor y luz verde]
+    G --> H{¿Es administrador?}
+    H -- Sí --> I[/Activar modo registro por 10 s/]
+    I --> C
+    H -- No --> C
+    F -- No --> J[Marcar fallo y parpadear rojo]
+    J --> K{¿Llegó al límite de fallos?}
+    K -- Sí --> L[Bloquear y reiniciar fallos]
+    L --> C
+    K -- No --> C
+    C -- No --> M{¿Se presionó el botón?}
+    M -- No --> C
+    M -- Sí --> N[Contar pulsos en 3 s]
+    N --> O{¿Fueron 5 pulsos?}
+    O -- Sí --> P[/Mostrar bitácora y estado/]
+    P --> C
+    O -- No --> Q{¿Fueron 3 pulsos?}
+    Q -- Sí --> G
+    Q -- No --> J
 
 
 
