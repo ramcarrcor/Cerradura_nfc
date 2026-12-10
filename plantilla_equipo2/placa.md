@@ -50,6 +50,7 @@ Enlace o foto del diagrama de pines (pinout) de nuestra placa: https://share.goo
 ![Misiones](mision_2.jpg)  
 ![Misiones](mision_20.jpg)  
 ![Interfaz](interfaz.jpg)
+[Video de prueba](video_prueba.mp4)
 ```mermaid
 flowchart TD
     A([Inicio]) --> B[/Mostrar inicio, usuarios y cerrar motor/]
