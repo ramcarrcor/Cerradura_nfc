@@ -1,6 +1,6 @@
 /* Archivo: main/main.c */
-/*Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova*/
-/* Descripcion: Mision 12 en ESP-IDF: funciones con parametros y retorno, formula del servo en un solo lugar, reloj [hh:mm:ss] en cada intento y rondas de alarma parametrizadas. */
+/* Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova.  */
+/* Descripcion: Mision 13 en ESP-IDF (completo): bitacora circular de los ultimos 10 intentos con arreglos y %, comando de 5 pulsos para mostrarla, total de exitos y todas las funciones definidas. */
 
 #include <stdio.h>                  /* Permite usar printf() y fflush(stdout) en el monitor serie. */
 #include "driver/gpio.h"            /* Controla pines digitales (GPIO) para LEDs y boton. */
@@ -15,10 +15,12 @@
 #define PIN_BOTON     GPIO_NUM_4   /* Pin GPIO del boton (activo en nivel alto: 1 = presionado, 0 = suelto). */
 
 #define CLAVE_PULSOS       3        /* Cantidad de pulsaciones requeridas para abrir la cerradura. */
+#define PULSOS_BITACORA    5        /* Cantidad de pulsaciones que muestra la bitacora en vez de contar fallo. */
+#define MAX_BITACORA       10       /* Capacidad maxima de la bitacora circular (indices 0 a 9). */
 #define VENTANA_CLAVE_MS   3000     /* Duracion en ms de la ventana para completar la clave (3 segundos). */
 #define SEGUNDOS_ABIERTA   3        /* Segundos que permanece abierta la puerta antes de cerrar. */
 #define SEGUNDOS_BLOQUEO   10       /* Segundos de bloqueo tras 3 fallos seguidos. */
-#define RONDAS_ALARMA      3        /* Reto opcional: rondas de alarma de 3 destellos rapidos antes del bloqueo. */
+#define RONDAS_ALARMA      3        /* Rondas de alarma de 3 destellos rapidos antes del bloqueo. */
 #define DESTELLOS_RONDA    3        /* Destellos rapidos por ronda de alarma. */
 #define PAUSA_ALARMA_MS    80       /* Duracion en ms de cada encendido/apagado de alarma rapida. */
 
@@ -32,6 +34,8 @@
 static void mostrarLetreroInicial(void);               /* Prototipo: muestra letrero inicial y prepara hardware. */
 static void esperarPrimeraPulsacion(void);             /* Prototipo: espera el primer pulso y a que suelten el boton. */
 static int contarPulsos(int ventanaMs);                /* Prototipo: cuenta pulsos en ventanaMs y devuelve el total. */
+static void registrarIntento(long horas[], int resultados[], int totalIntentos, long horaMs, int resultado); /* Prototipo: guarda intento en totalIntentos % 10. */
+static void mostrarBitacora(long horas[], int resultados[], int totalIntentos, int totalExitos); /* Prototipo: muestra ultimos 10 intentos en orden y total de exitos. */
 static void abrirPuerta(int segundosAbierta);          /* Prototipo: abre suave con barra, espera segundosAbierta y cierra suave. */
 static void negarAcceso(int pulsosRecibidos);          /* Prototipo: suma fallo y dispara bloquear() al 3er fallo seguido. */
 static void bloquear(int segundosBloqueo, int rondasAlarma); /* Prototipo: da rondasAlarma de 3 destellos y cuenta regresiva segundosBloqueo..1. */
@@ -59,30 +63,113 @@ static int g_fallos_seguidos = 0;   /* Contador de fallos consecutivos (se reini
  * ============================================================================ */
 void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
 {
-    int pulsos_intento = 0;         /* Total de pulsos detectados en el intento actual (declarada al inicio). */
+    /* --- Declaracion de variables y arreglos al inicio de app_main (regla C89) --- */
+    long horas_bitacora[MAX_BITACORA]; /* Arreglo de 10 long para almacenar la hora (en ms) de cada intento. */
+    int resultados_bitacora[MAX_BITACORA]; /* Arreglo de 10 int para almacenar resultado (1 = EXITO, 0 = FALLO). */
+    int total_intentos = 0;         /* Cantidad total de intentos de clave evaluados hasta el momento. */
+    int total_exitos = 0;           /* Reto opcional: cantidad acumulada de intentos exitosos en total. */
+    int pulsos_intento = 0;         /* Total de pulsos detectados en el intento actual. */
+    long hora_intento = 0;          /* Marca de tiempo en ms tomada al iniciar el intento. */
 
     mostrarLetreroInicial();        /* 1. Muestra letrero inicial e inicializa hardware. */
 
     while (1) {                     /* 2. Bucle infinito: la cerradura nunca se apaga. */
         esperarPrimeraPulsacion();  /* 3. Espera la primera pulsacion y a que suelten el boton. */
+        hora_intento = tiempo_ms(); /* 4. Captura la hora del intento en milisegundos. */
         printf("[INTENTO] ");       /* Prefijo del intento actual. */
-        imprimirHora(tiempo_ms());  /* 4. Imprime la hora del intento en formato [hh:mm:ss]. */
+        imprimirHora(hora_intento); /* 5. Imprime la hora del intento en formato [hh:mm:ss]. */
         printf("\n");               /* Salto de linea tras imprimir la hora. */
         fflush(stdout);             /* Muestra la hora de inmediato. */
 
-        pulsos_intento = contarPulsos(VENTANA_CLAVE_MS); /* 5. Cuenta pulsos en la ventana y devuelve el total. */
+        pulsos_intento = contarPulsos(VENTANA_CLAVE_MS); /* 6. Cuenta pulsos en la ventana y devuelve el total. */
 
-        if (pulsos_intento == CLAVE_PULSOS) { /* 6. Si coincide con la clave (3 pulsaciones): */
-            abrirPuerta(SEGUNDOS_ABIERTA); /* 7. Abre suavemente, espera SEGUNDOS_ABIERTA y cierra suave. */
-        } else {                    /* 8. Si no coincide con la clave: */
-            negarAcceso(pulsos_intento); /* 9. Registra el fallo y bloquea si llega a 3 seguidos. */
-        }                           /* Fin del condicional de validacion. */
+        if (pulsos_intento == PULSOS_BITACORA) { /* 7. Si dan 5 pulsos, muestra la bitacora sin contar un fallo: */
+            printf("[COMANDO] %d pulsos detectados: mostrando bitacora.\n", PULSOS_BITACORA); /* Informa comando de bitacora. */
+            fflush(stdout);         /* Imprime de inmediato. */
+            mostrarBitacora(horas_bitacora, resultados_bitacora, total_intentos, total_exitos); /* Muestra bitacora y exitos. */
+        } else if (pulsos_intento == CLAVE_PULSOS) { /* 8. Si acierta con 3 pulsos: */
+            registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, hora_intento, 1); /* Registra exito (1) en total_intentos % 10. */
+            total_intentos++;       /* Incrementa el contador total de intentos registrados. */
+            total_exitos++;         /* Incrementa el contador total de intentos exitosos. */
+            abrirPuerta(SEGUNDOS_ABIERTA); /* 9. Abre suavemente, espera SEGUNDOS_ABIERTA y cierra suave. */
+        } else {                    /* 10. Si falla con otro numero de pulsos (distinto de 3 y de 5): */
+            registrarIntento(horas_bitacora, resultados_bitacora, total_intentos, hora_intento, 0); /* Registra fallo (0) en total_intentos % 10. */
+            total_intentos++;       /* Incrementa el contador total de intentos registrados. */
+            negarAcceso(pulsos_intento); /* 11. Registra fallo consecutivo y bloquea si llega a 3 seguidos. */
+        }                           /* Fin del condicional de decision. */
     }                               /* Fin del bucle infinito while (1). */
 }                                   /* Fin de app_main. */
 
 /* ============================================================================
- * DEFINICIONES DE FUNCIONES PRINCIPALES Y DE UTILIDAD
+ * DEFINICIONES DE FUNCIONES DE BITACORA, CONTROL Y UTILIDAD
  * ============================================================================ */
+
+/*
+ * Ficha de funcion: registrarIntento
+ * Proposito : Guarda la hora y el resultado de un intento en el indice circular totalIntentos % MAX_BITACORA.
+ * Entradas  : long horas[], int resultados[], int totalIntentos, long horaMs, int resultado.
+ * Salidas   : Ninguna (void).
+ * Efectos   : Modifica directamente los arreglos horas[] y resultados[] en la posicion totalIntentos % 10.
+ */
+static void registrarIntento(long horas[], int resultados[], int totalIntentos, long horaMs, int resultado) /* Guarda intento en posicion totalIntentos % 10. */
+{
+    int indice = totalIntentos % MAX_BITACORA; /* Calcula indice circular entre 0 y 9; sobrescribe el mas viejo al llenarse. */
+
+    horas[indice] = horaMs;         /* Guarda la hora en ms del intento en el arreglo de horas. */
+    resultados[indice] = resultado; /* Guarda 1 (EXITO) o 0 (FALLO) en el arreglo de resultados. */
+
+    printf("[BITACORA] Guardado en indice %d (total registrados: %d).\n", indice, totalIntentos + 1); /* Confirma posicion en bitacora. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+}                                   /* Fin de registrarIntento. */
+
+/*
+ * Ficha de funcion: mostrarBitacora
+ * Proposito : Imprime en orden cronologico los ultimos 10 intentos guardados y el total de intentos exitosos.
+ * Entradas  : long horas[], int resultados[], int totalIntentos, int totalExitos.
+ * Salidas   : Ninguna (void).
+ * Efectos   : Escribe el listado de la bitacora y el total de exitos en stdout con fflush(stdout).
+ */
+static void mostrarBitacora(long horas[], int resultados[], int totalIntentos, int totalExitos) /* Muestra ultimos 10 intentos en orden y exitos. */
+{
+    int cantidad_a_mostrar = 0;     /* Cantidad de registros validos a imprimir (maximo 10). */
+    int indice_mas_viejo = 0;       /* Indice inicial del elemento mas antiguo dentro de la ventana de 10. */
+    int k = 0;                      /* Contador de pasos del ciclo (0 hasta cantidad_a_mostrar - 1). */
+    int idx_actual = 0;             /* Indice real dentro de los arreglos de tamano 10. */
+
+    printf("\n=== BITACORA DE INTENTOS (ULTIMOS %d) ===\n", MAX_BITACORA); /* Encabezado de bitacora. */
+    printf("Total de intentos exitosos: %d\n", totalExitos); /* Reto opcional: muestra total de exitos acumulados. */
+    fflush(stdout);                 /* Imprime encabezado de inmediato. */
+
+    if (totalIntentos <= 0) {       /* Si aun no se ha registrado ningun intento: */
+        printf("  (Sin intentos registrados todavia)\n"); /* Avisa que la bitacora esta vacia. */
+        printf("=========================================\n\n"); /* Cierre visual. */
+        fflush(stdout);             /* Imprime de inmediato. */
+        return;                     /* Sale de mostrarBitacora. */
+    }                               /* Fin del caso sin intentos. */
+
+    if (totalIntentos < MAX_BITACORA) { /* Si hay menos de 10 intentos guardados: */
+        cantidad_a_mostrar = totalIntentos; /* Muestra todos los que existen. */
+        indice_mas_viejo = 0;       /* El primero guardado esta en el indice 0. */
+    } else {                        /* Si ya hubo 10 o mas intentos (por ejemplo 12): */
+        cantidad_a_mostrar = MAX_BITACORA; /* Solo muestra los ultimos 10. */
+        indice_mas_viejo = totalIntentos % MAX_BITACORA; /* El mas viejo de los ultimos 10 es el que sigue a sobrescribirse. */
+    }                               /* Fin del calculo de rango. */
+
+    for (k = 0; k < cantidad_a_mostrar; k++) { /* Recorre desde el mas antiguo de la ventana hasta el mas reciente. */
+        idx_actual = (indice_mas_viejo + k) % MAX_BITACORA; /* Avanza circularmente por los indices 0..9. */
+        printf("  #%d [slot %d] ", k + 1, idx_actual); /* Muestra numero de orden en la lista y slot del arreglo. */
+        imprimirHora(horas[idx_actual]); /* Imprime la hora guardada en formato [hh:mm:ss]. */
+        if (resultados[idx_actual] == 1) { /* Si el resultado guardado fue exito (1): */
+            printf(" -> EXITO\n");  /* Indica intento exitoso. */
+        } else {                    /* Si el resultado guardado fue fallo (0): */
+            printf(" -> FALLO\n");   /* Indica intento fallido. */
+        }                           /* Fin del condicional de resultado. */
+        fflush(stdout);             /* Muestra cada fila al instante. */
+    }                               /* Fin del bucle de impresion. */
+
+    printf("=========================================\n\n"); /* Linea de cierre de la bitacora. */
+    fflush(stdout);                 /* Imprime cierre de inmediato. */
+}                                   /* Fin de mostrarBitacora. */
 
 /*
  * Ficha de funcion: pulsoDesdeAngulo
@@ -134,7 +221,7 @@ static void parpadearRojo(int veces, int ms) /* Parpadea el LED rojo "veces" con
  * Proposito : Hace parpadear el LED verde una cantidad dada de veces con una duracion por estado.
  * Entradas  : int veces (cantidad de parpadeos), int ms (duracion en ms de encendido y de apagado).
  * Salidas   : Ninguna (void).
- * Efectos   : Alterna PIN_LED_VERDE entre 1 y 0 "veces" con pausas de "ms" milisegundos.
+ * Efectos   : Alterna PIN_LED_VERDE entre 1 y 0 "veces" repitiendo pausas de "ms" milisegundos.
  */
 static void parpadearVerde(int veces, int ms) /* Parpadea el LED verde "veces" con pausa de "ms" ms. */
 {
@@ -168,7 +255,7 @@ static int contarPulsos(int ventanaMs) /* Cuenta pulsaciones en ventanaMs y devu
         boton_actual = leer_boton(); /* Lee el estado actual del boton. */
 
         if (boton_actual == 1 && boton_anterior == 0) { /* Detecta flanco de subida (nueva pulsacion). */
-            esperar_ms(30);         /* Antirrebote mecánico. */
+            esperar_ms(30);         /* Antirrebote mecanico. */
             if (leer_boton() == 1) { /* Confirma que sigue presionado. */
                 pulsos++;           /* Incrementa el contador local de pulsos. */
                 printf("[CLAVE] Pulso %d detectado (tiempo: %ld ms).\n", pulsos, tiempo_ms() - inicio); /* Informa pulso. */
@@ -180,7 +267,7 @@ static int contarPulsos(int ventanaMs) /* Cuenta pulsaciones en ventanaMs y devu
         esperar_ms(15);             /* Pausa breve de muestreo. */
     }                               /* Fin de ventana de tiempo. */
 
-    printf("[RESUMEN] Pulsaciones recibidas: %d (clave: %d).\n", pulsos, CLAVE_PULSOS); /* Muestra resumen. */
+    printf("[RESUMEN] Pulsaciones recibidas: %d (clave: %d | bitacora: %d).\n", pulsos, CLAVE_PULSOS, PULSOS_BITACORA); /* Muestra resumen. */
     fflush(stdout);                 /* Imprime de inmediato. */
     return pulsos;                  /* Devuelve el total de pulsos contados. */
 }                                   /* Fin de contarPulsos. */
@@ -205,7 +292,7 @@ static void imprimirHora(long ms)   /* Formatea "ms" en [hh:mm:ss] y lo imprime.
 
 /*
  * Ficha de funcion: mostrarLetreroInicial
- * Proposito : Imprime el letrero de la v1.0, inicializa LEDs, boton y servo, y deja la puerta cerrada en 0 deg.
+ * Proposito : Imprime el letrero de la mision, inicializa LEDs, boton y servo, y deja la puerta cerrada en 0 deg.
  * Entradas  : Ninguna (void).
  * Salidas   : Ninguna (void).
  * Efectos   : Reinicia g_fallos_seguidos, configura perifericos y enciende el LED rojo.
@@ -214,7 +301,7 @@ static void mostrarLetreroInicial(void) /* Inicializa hardware y muestra letrero
 {
     g_fallos_seguidos = 0;          /* Reinicia contador de fallos consecutivos al arrancar. */
 
-    printf("=== CERRADURA NFC v1.0 - MISION 12 (PARAMETROS Y RETORNO) ===\n"); /* Letrero inicial. */
+    printf("=== CERRADURA NFC - MISION 13 (BITACORA) ===\n"); /* Letrero inicial. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     iniciar_leds();                 /* Configura LED verde y LED rojo. */
@@ -236,7 +323,7 @@ static void esperarPrimeraPulsacion(void) /* Espera primer pulso y liberacion de
 {
     int boton_actual = 0;           /* Lectura actual del boton (declarada al inicio del bloque). */
 
-    printf("[ESPERA] Presiona el boton para iniciar la clave de %d pulsaciones...\n", CLAVE_PULSOS); /* Avisa espera. */
+    printf("[ESPERA] Presiona el boton para iniciar (%d pulsos = abrir, %d pulsos = bitacora)...\n", CLAVE_PULSOS, PULSOS_BITACORA); /* Avisa espera. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     do {                            /* Repite hasta detectar boton presionado (nivel 1). */
