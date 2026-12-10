@@ -1,9 +1,9 @@
 /* Archivo: main/main.c */
-/*Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova*/
-/* Mision 17: struct Cerradura con apuntadores (&, *, ->), %p, estado en bitacora y ultimo UID fallido. */
+/* Equipo 1 Julio Acosta Fierro, Jovany Othoniel Islas Barriga, Sergio Alexander Martinez Cordova*/
+/* Mision 18: altas en vivo por 10 s con tarjeta admin, InvitadoN con sprintf/strcpy, agregarUsuario(&n), fin_modo_registro_ms en struct Cerradura y procesarTarjeta. */
 
-#include <stdio.h>                  /* Permite usar printf(), snprintf(), fflush(stdout), strcmp() y strlen(). */
-#include <string.h>                 /* Habilita strcmp(), strlen() y memset() para cadenas y estructuras. */
+#include <stdio.h>                  /* Permite usar printf(), sprintf(), snprintf(), fflush(stdout), strcmp() y strlen(). */
+#include <string.h>                 /* Habilita strcpy(), strcmp(), strlen() y memset() para cadenas y estructuras. */
 #include "driver/gpio.h"            /* Controla pines digitales (GPIO) para LEDs, boton y RST del RC522. */
 #include "driver/ledc.h"            /* Controla el modulo PWM (LEDC) para mover el servomotor. */
 #include "driver/spi_master.h"      /* Controla el bus SPI maestro para comunicarse con el lector RC522. */
@@ -46,26 +46,27 @@
 #define PICC_CMD_REQA            0x26 /* Solicita tarjetas en campo RF que no estan en HALT. */
 #define PICC_CMD_ANTICOLL_CL1    0x93 /* Comando de anticolision nivel 1 para leer UID. */
 
-#define CLAVE_PULSOS       3        /* Cantidad de pulsaciones requeridas para abrir la cerradura. */
-#define PULSOS_BITACORA    5        /* Cantidad de pulsaciones que muestra la bitacora en vez de contar fallo. */
-#define MAX_BITACORA       10       /* Capacidad maxima de la bitacora circular (indices 0 a 9). */
-#define MAX_USUARIOS       5        /* Cantidad maxima de usuarios registrados en el sistema. */
-#define TAM_UID            15       /* Tamano maximo de cadena UID (incluyendo caracter nulo '\0'). */
-#define TAM_NOMBRE         24       /* Tamano maximo de cadena para el nombre del usuario. */
-#define TAM_FECHA          12       /* Tamano maximo de cadena para fecha de alta (YYYY-MM-DD). */
-#define VENTANA_CLAVE_MS   3000     /* Duracion en ms de la ventana para completar la clave (3 segundos). */
-#define SEGUNDOS_ABIERTA   3        /* Segundos que permanece abierta la puerta antes de cerrar. */
-#define SEGUNDOS_BLOQUEO   10       /* Segundos de bloqueo temporal. */
-#define RONDAS_ALARMA      3        /* Rondas de alarma de 3 destellos rapidos antes del bloqueo. */
-#define DESTELLOS_RONDA    3        /* Destellos rapidos por ronda de alarma. */
-#define PAUSA_ALARMA_MS    80       /* Duracion en ms de cada encendido/apagado de alarma rapida. */
+#define CLAVE_PULSOS           3        /* Cantidad de pulsaciones requeridas para abrir la cerradura. */
+#define PULSOS_BITACORA        5        /* Cantidad de pulsaciones que muestra la bitacora en vez de contar fallo. */
+#define MAX_BITACORA           10       /* Capacidad maxima de la bitacora circular (indices 0 a 9). */
+#define MAX_USUARIOS           8        /* Capacidad maxima de usuarios registrados en el sistema. */
+#define TAM_UID                15       /* Tamano maximo de cadena UID (incluyendo caracter nulo '\0'). */
+#define TAM_NOMBRE             24       /* Tamano maximo de cadena para el nombre del usuario. */
+#define TAM_FECHA              12       /* Tamano maximo de cadena para fecha de alta (YYYY-MM-DD). */
+#define VENTANA_CLAVE_MS       3000     /* Duracion en ms de la ventana para completar la clave (3 segundos). */
+#define VENTANA_REGISTRO_MS    10000    /* Duracion en ms del modo registro tras pasar tarjeta admin (10 segundos). */
+#define SEGUNDOS_ABIERTA       3        /* Segundos que permanece abierta la puerta antes de cerrar. */
+#define SEGUNDOS_BLOQUEO       10       /* Segundos de bloqueo temporal. */
+#define RONDAS_ALARMA          3        /* Rondas de alarma de 3 destellos rapidos antes del bloqueo. */
+#define DESTELLOS_RONDA        3        /* Destellos rapidos por ronda de alarma. */
+#define PAUSA_ALARMA_MS        80       /* Duracion en ms de cada encendido/apagado de alarma rapida. */
 
-#define PASO_GRADOS        10       /* Incremento/decremento escalonado del servo en cada paso (10 grados). */
-#define PAUSA_ABRIR_MS     40       /* Pausa por paso al abrir (0 -> 90 deg). */
-#define PAUSA_CERRAR_MS    90       /* Pausa por paso al cerrar (90 -> 0 deg), mas lenta que al abrir. */
+#define PASO_GRADOS            10       /* Incremento/decremento escalonado del servo en cada paso (10 grados). */
+#define PAUSA_ABRIR_MS         40       /* Pausa por paso al abrir (0 -> 90 deg). */
+#define PAUSA_CERRAR_MS        90       /* Pausa por paso al cerrar (90 -> 0 deg), mas lenta que al abrir. */
 
 /* ============================================================================
- * ESTRUCTURAS DE DATOS (MISION 15 / MISION 16 / MISION 17)
+ * ESTRUCTURAS DE DATOS (MISION 15 / MISION 16 / MISION 17 / MISION 18)
  * ============================================================================ */
 
 /* Estructura que agrupa los datos de cada usuario autorizado de la cerradura. */
@@ -84,28 +85,31 @@ struct Registro {                   /* Inicio de definicion de struct Registro. 
     int resultado;                  /* Resultado del intento: 1 = EXITO, 0 = FALLO. */
 };                                  /* Fin de struct Registro (lleva punto y coma obligatorio). */
 
-/* Estructura que concentra el estado global de la cerradura en un solo lugar. */
+/* Estructura que concentra el estado global de la cerradura y el modo registro en un solo lugar. */
 struct Cerradura {                  /* Inicio de definicion de struct Cerradura. */
     int fallidos;                   /* Fallos consecutivos actuales (se reinicia al abrir o tras bloquear). */
     int bloqueos;                   /* Cantidad total de bloqueos temporales activados. */
     int aperturas;                  /* Cantidad total de aperturas exitosas realizadas. */
-    char ultimo_uid_fallido[TAM_UID]; /* Reto opcional: UID del ultimo intento fallido. */
+    char ultimo_uid_fallido[TAM_UID]; /* UID del ultimo intento fallido. */
+    long fin_modo_registro_ms;      /* Hora en ms hasta la que permanece activo el modo registro (0 = inactivo). */
 };                                  /* Fin de struct Cerradura (lleva punto y coma obligatorio). */
 
 /* ============================================================================
  * PROTOTIPOS DE FUNCIONES (ANTES DE app_main)
  * ============================================================================ */
-static void mostrarLetreroInicial(struct Cerradura *c, struct Usuario usuarios[], int totalUsuarios); /* Prototipo: inicializa hardware, muestra direccion %p y lista usuarios. */
+static void mostrarLetreroInicial(struct Cerradura *c, struct Usuario usuarios[], int totalUsuarios); /* Prototipo: inicializa hardware, muestra %p y lista usuarios. */
 static void aMayusculas(char cadena[]);                /* Prototipo: convierte letras minusculas a mayusculas usando 'a' - 'A'. */
 static int leer_tarjeta(char uid[], int tamMax);       /* Prototipo: lee UID de tarjeta RC522 en mayusculas; devuelve 1 si hay o 0 si no. */
 static int buscarUsuario(const char uid[], struct Usuario usuarios[], int totalUsuarios); /* Prototipo: devuelve indice en usuarios[] o -1. */
+static int agregarUsuario(struct Usuario lista[], int *n, const char uid[], const char nombre[]); /* Prototipo: agrega usuario usando strcpy y aumenta *n. */
+static void procesarTarjeta(const char uidLeido[], long horaMs, struct Cerradura *c, struct Usuario usuarios[], int *totalUsuarios, struct Registro bitacora[], int *totalIntentos); /* Prototipo: concentra logica de tarjeta, modo registro y fallo/bloqueo. */
 static void mostrarUsuario(struct Usuario u);          /* Prototipo: recibe un struct Usuario (por copia) y muestra sus datos. */
 static void mostrarUsuarios(struct Usuario usuarios[], int totalUsuarios); /* Prototipo: recorre y muestra todos los usuarios activos. */
-static void mostrarUsuarioMasAccesos(struct Usuario usuarios[], int totalUsuarios); /* Prototipo reto: muestra usuario con mas accesos. */
+static void mostrarUsuarioMasAccesos(struct Usuario usuarios[], int totalUsuarios); /* Prototipo: muestra usuario con mas accesos. */
 static int esperarTarjetaOBoton(char uid[], int tamMax); /* Prototipo: revisa si hay tarjeta; si no, espera y lee el boton. */
 static int contarPulsos(int ventanaMs);                /* Prototipo: cuenta pulsos en ventanaMs y devuelve el total. */
 static void registrarEvento(struct Registro bitacora[], int totalIntentos, long horaMs, const char uid[], int resultado); /* Prototipo: guarda struct Registro en bitacora[totalIntentos % 10]. */
-static void mostrarEstadoCerradura(const struct Cerradura *c); /* Prototipo: imprime direccion %p, fallidos, bloqueos, aperturas y ultimo UID fallido. */
+static void mostrarEstadoCerradura(const struct Cerradura *c); /* Prototipo: imprime direccion %p, fallidos, bloqueos, aperturas, ultimo UID fallido y modo registro. */
 static void mostrarBitacora(struct Registro bitacora[], int totalIntentos, const struct Cerradura *c, struct Usuario usuarios[], int totalUsuarios); /* Prototipo: muestra estado de cerradura, bitacora con nombres y total de aperturas. */
 static void registrarApertura(struct Cerradura *c, struct Usuario *u); /* Prototipo: suma acceso al usuario y apertura a la cerradura; saluda y abre/cierra. */
 static void registrarFallo(struct Cerradura *c, const char uidFallo[]); /* Prototipo: guarda ultimo UID fallido, suma fallo y bloquea al tercero. */
@@ -142,25 +146,23 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
     /* --- Declaracion de variables y estructuras al inicio de app_main (regla C89) --- */
     char uid[TAM_UID];              /* Cadena para guardar el UID leido de la tarjeta NFC. */
 
-    struct Cerradura cerradura = { 0, 0, 0, "NINGUNO" }; /* Estado centralizado de la cerradura: fallidos, bloqueos, aperturas, ultimo_uid_fallido. */
+    struct Cerradura cerradura = { 0, 0, 0, "NINGUNO", 0L }; /* Estado centralizado de la cerradura incluyendo fin_modo_registro_ms. */
 
-    struct Usuario usuarios[MAX_USUARIOS] = { /* Arreglo de usuarios registrados con UID, nombre, accesos, es_admin y fecha_alta. */
+    struct Usuario usuarios[MAX_USUARIOS] = { /* Arreglo de usuarios registrados con capacidad MAX_USUARIOS. */
         { "73A653F6", "Llop", 0, 1, "2026-12-08" }, /* Usuario principal autorizado con tarjeta 73A653F6 (admin). */
         { "8804B1ED", "Ana",  0, 0, "2026-12-09" }, /* Usuario secundario autorizado con tarjeta 8804B1ED. */
-        { "C3CE28DD", "Luis", 0, 0, "2026-12-10" }, /* Usuario secundario autorizado con tarjeta C3CE28DD. */
-        { "", "", 0, 0, "" },       /* Espacio reservado 4. */
-        { "", "", 0, 0, "" }        /* Espacio reservado 5. */
+        { "C3CE28DD", "Luis", 0, 0, "2026-12-10" }  /* Usuario secundario autorizado con tarjeta C3CE28DD. */
     };                              /* Fin de inicializacion de usuarios[]. */
-    int total_usuarios = 3;         /* Cantidad de usuarios activos en usuarios[]. */
+    int total_usuarios = 3;         /* Cantidad de usuarios activos en usuarios[] (pasado por referencia como &total_usuarios). */
 
     struct Registro bitacora[MAX_BITACORA]; /* Arreglo circular de eventos con hora_ms, uid y resultado. */
     int total_intentos = 0;         /* Cantidad total de intentos registrados en la cerradura. */
 
     int hay_tarjeta = 0;            /* Vale 1 si se detecto tarjeta NFC en el ciclo; 0 si no hubo tarjeta. */
-    int idx_usuario = -1;           /* Indice del usuario encontrado en usuarios[], o -1 si no existe. */
     int pulsos_intento = 0;         /* Total de pulsos detectados cuando se usa el boton. */
     long hora_intento = 0;          /* Marca de tiempo en ms tomada al iniciar el intento. */
 
+    memset(usuarios + total_usuarios, 0, sizeof(struct Usuario) * (size_t)(MAX_USUARIOS - total_usuarios)); /* Limpia los espacios libres de usuarios[]. */
     memset(bitacora, 0, sizeof(bitacora)); /* Limpia el arreglo de bitacora antes de iniciar. */
     mostrarLetreroInicial(&cerradura, usuarios, total_usuarios); /* 1. Inicializa hardware, imprime %p y lista usuarios. */
 
@@ -175,40 +177,20 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
         fflush(stdout);             /* Muestra la hora de inmediato. */
 
         if (hay_tarjeta == 1) {     /* 6. Si se leyo una tarjeta NFC: */
-            aMayusculas(uid);       /* 7. Normaliza el UID a mayusculas ('a' - 'A'). */
-            printf("[NFC] Tarjeta detectada -> UID: %s | Longitud: %u caracteres\n", uid, (unsigned int)strlen(uid)); /* Muestra UID y longitud. */
-            fflush(stdout);         /* Imprime de inmediato. */
+            procesarTarjeta(uid, hora_intento, &cerradura, usuarios, &total_usuarios, bitacora, &total_intentos); /* 7. Delega toda la logica de tarjeta a procesarTarjeta(). */
+        } else {                    /* 8. Si no hubo tarjeta, se evaluo la pulsacion inicial del boton: */
+            pulsos_intento = contarPulsos(VENTANA_CLAVE_MS); /* 9. Cuenta pulsaciones restantes en la ventana de 3 s. */
 
-            idx_usuario = buscarUsuario(uid, usuarios, total_usuarios); /* 8. Busca el UID en usuarios[] con buscarUsuario(). */
-            if (idx_usuario >= 0) { /* 9. Si el UID pertenece a un usuario registrado: */
-                registrarEvento(bitacora, total_intentos, hora_intento, uid, 1); /* Registra exito (1) con el UID en bitacora. */
-                total_intentos++;   /* Incrementa total de intentos. */
-                registrarApertura(&cerradura, &usuarios[idx_usuario]); /* Pasa direccion de cerradura (&cerradura) y del usuario. */
-            } else {                /* 10. Si la tarjeta es desconocida: registra fallo con UID y bloquea directo. */
-                printf("[NFC] Tarjeta DESCONOCIDA (%s). Registrando fallo e iniciando bloqueo temporal...\n", uid); /* Informa fallo e inicio de bloqueo. */
-                fflush(stdout);     /* Imprime de inmediato. */
-                registrarEvento(bitacora, total_intentos, hora_intento, uid, 0); /* Registra fallo (0) con el UID leido. */
-                total_intentos++;   /* Incrementa total de intentos en 1. */
-                snprintf(cerradura.ultimo_uid_fallido, TAM_UID, "%s", uid); /* Actualiza ultimo UID fallido en la cerradura. */
-                gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
-                gpio_set_level(PIN_LED_ROJO, 1); /* Mantiene LED rojo encendido. */
-                moverMotor(0);      /* Asegura posicion cerrada en 0 grados. */
-                bloquear(&cerradura, SEGUNDOS_BLOQUEO, RONDAS_ALARMA); /* Suma bloqueo y ejecuta alarma + cuenta regresiva. */
-                cerradura.fallidos = 0; /* Reinicia fallidos consecutivos tras cumplir el bloqueo. */
-            }                       /* Fin del condicional de usuario encontrado vs desconocido. */
-        } else {                    /* 11. Si no hubo tarjeta, se evaluo la pulsacion inicial del boton: */
-            pulsos_intento = contarPulsos(VENTANA_CLAVE_MS); /* 12. Cuenta pulsaciones restantes en la ventana de 3 s. */
-
-            if (pulsos_intento == PULSOS_BITACORA) { /* 13. Con 5 pulsos muestra estado de cerradura y bitacora sin contar fallo: */
+            if (pulsos_intento == PULSOS_BITACORA) { /* 10. Con 5 pulsos muestra estado de cerradura y bitacora sin contar fallo: */
                 printf("[COMANDO] %d pulsos detectados: mostrando estado y bitacora.\n", PULSOS_BITACORA); /* Informa comando de bitacora. */
                 fflush(stdout);     /* Imprime de inmediato. */
                 mostrarBitacora(bitacora, total_intentos, &cerradura, usuarios, total_usuarios); /* Muestra estado de cerradura y bitacora con nombres. */
-                mostrarUsuarioMasAccesos(usuarios, total_usuarios); /* Reto opcional: muestra al usuario con mas accesos. */
-            } else if (pulsos_intento == CLAVE_PULSOS) { /* 14. Con 3 pulsos abre la puerta: */
+                mostrarUsuarioMasAccesos(usuarios, total_usuarios); /* Muestra al usuario con mas accesos. */
+            } else if (pulsos_intento == CLAVE_PULSOS) { /* 11. Con 3 pulsos abre la puerta: */
                 registrarEvento(bitacora, total_intentos, hora_intento, "BOTON", 1); /* Registra exito por boton. */
                 total_intentos++;   /* Incrementa total de intentos. */
                 registrarApertura(&cerradura, NULL); /* Suma apertura a cerradura sin usuario NFC asociado. */
-            } else {                /* 15. Con otro numero de pulsos (ej. 2 o 4) registra fallo por apuntador: */
+            } else {                /* 12. Con otro numero de pulsos (ej. 2 o 4) registra fallo por apuntador: */
                 registrarEvento(bitacora, total_intentos, hora_intento, "BOTON", 0); /* Registra fallo por boton. */
                 total_intentos++;   /* Incrementa total de intentos. */
                 printf("[DENEGADO] Acceso negado por boton (pulsos: %d).\n", pulsos_intento); /* Informa pulsos recibidos. */
@@ -218,6 +200,142 @@ void app_main(void)                 /* Punto de entrada principal en ESP-IDF. */
         }                           /* Fin del condicional tarjeta vs boton. */
     }                               /* Fin del bucle infinito while (1). */
 }                                   /* Fin de app_main. */
+
+/* ============================================================================
+ * FUNCIONES DE ALTAS EN VIVO, PROCESAMIENTO DE TARJETA Y STRUCT (MISION 18)
+ * ============================================================================ */
+
+/*
+ * Ficha de funcion: agregarUsuario
+ * Proposito : Agrega un nuevo usuario en lista[*n] usando strcpy y aumenta *n por referencia si hay espacio.
+ * Entradas  : struct Usuario lista[], int *n, const char uid[], const char nombre[].
+ * Salidas   : int (1 si se agrego correctamente; 0 si la lista esta llena o hay datos invalidos).
+ * Efectos   : Modifica lista[*n] y aumenta *n en 1 a traves de su direccion.
+ */
+static int agregarUsuario(struct Usuario lista[], int *n, const char uid[], const char nombre[]) /* Agrega usuario y aumenta *n por referencia. */
+{
+    char uid_limpio[TAM_UID];       /* Buffer temporal para UID normalizado (declarado al inicio). */
+    char nombre_limpio[TAM_NOMBRE]; /* Buffer temporal para nombre validado. */
+
+    if (lista == NULL || n == NULL || uid == NULL || nombre == NULL) { /* Valida punteros antes de operar: */
+        return 0;                   /* Retorna 0 si algun parametro es nulo. */
+    }                               /* Fin de validacion de punteros. */
+
+    if (*n >= MAX_USUARIOS || *n < 0) { /* Comprueba si la lista ya alcanzo su capacidad maxima: */
+        printf("[REGISTRO] Aviso: lista de usuarios llena (%d/%d). No se puede dar de alta a %s.\n",
+               *n,
+               MAX_USUARIOS,
+               nombre);             /* Informa que la lista esta llena sin desbordar el arreglo. */
+        fflush(stdout);             /* Imprime de inmediato. */
+        return 0;                   /* Retorna 0 indicando que no hubo espacio disponible. */
+    }                               /* Fin de comprobacion de capacidad. */
+
+    memset(&lista[*n], 0, sizeof(struct Usuario)); /* Limpia la posicion destino antes de copiar campos. */
+    snprintf(uid_limpio, TAM_UID, "%s", uid); /* Copia UID con limite de tamano. */
+    aMayusculas(uid_limpio);        /* Normaliza UID a mayusculas. */
+    snprintf(nombre_limpio, TAM_NOMBRE, "%s", nombre); /* Copia nombre con limite de tamano. */
+
+    strcpy(lista[*n].uid, uid_limpio); /* Copia el UID al campo uid del nuevo usuario usando strcpy. */
+    strcpy(lista[*n].nombre, nombre_limpio); /* Copia el nombre al campo nombre del nuevo usuario usando strcpy. */
+    lista[*n].accesos = 0;          /* Inicializa contador de accesos del nuevo usuario en 0. */
+    lista[*n].es_admin = 0;         /* Los usuarios dados de alta en vivo inician como usuarios normales (no admin). */
+    strcpy(lista[*n].fecha_alta, "2026-12-10"); /* Registra fecha de alta actual. */
+
+    (*n)++;                         /* Aumenta el contador total de usuarios a traves de su direccion (*n). */
+
+    printf("[REGISTRO] Alta exitosa -> Nombre: %s | UID: %s | Total usuarios: %d/%d\n",
+           lista[*n - 1].nombre,
+           lista[*n - 1].uid,
+           *n,
+           MAX_USUARIOS);           /* Confirma el alta y muestra el nuevo conteo. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+    return 1;                       /* Retorna 1 indicando alta exitosa. */
+}                                   /* Fin de agregarUsuario. */
+
+/*
+ * Ficha de funcion: procesarTarjeta
+ * Proposito : Normaliza UID, busca usuario, activa modo registro si es admin, registra InvitadoN si esta en ventana, o niega/bloquea.
+ * Entradas  : const char uidLeido[], long horaMs, struct Cerradura *c, struct Usuario usuarios[], int *totalUsuarios, struct Registro bitacora[], int *totalIntentos.
+ * Salidas   : Ninguna (void).
+ * Efectos   : Actualiza bitacora, *totalIntentos, *totalUsuarios y *c segun el estado y tipo de tarjeta.
+ */
+static void procesarTarjeta(const char uidLeido[], long horaMs, struct Cerradura *c, struct Usuario usuarios[], int *totalUsuarios, struct Registro bitacora[], int *totalIntentos) /* Concentra la logica de lectura y procesamiento de tarjeta NFC. */
+{
+    char uid_norm[TAM_UID];         /* UID normalizado en mayusculas (declarado al inicio). */
+    char nombre_invitado[TAM_NOMBRE]; /* Nombre generado con sprintf ("Invitado%d"). */
+    int idx_usuario = -1;           /* Indice de usuario encontrado en usuarios[], o -1 si no existe. */
+    int modo_registro_activo = 0;   /* Vale 1 si horaMs <= c->fin_modo_registro_ms; 0 en caso contrario. */
+    int numero_invitado = 1;        /* Numero correlativo para InvitadoN. */
+    int alta_ok = 0;                /* Resultado de agregarUsuario(). */
+
+    if (uidLeido == NULL || c == NULL || usuarios == NULL || totalUsuarios == NULL || bitacora == NULL || totalIntentos == NULL) { /* Verifica punteros: */
+        return;                     /* Sale de forma segura si falta algun puntero. */
+    }                               /* Fin de validacion de punteros. */
+
+    snprintf(uid_norm, TAM_UID, "%s", uidLeido); /* Copia UID leido a buffer local. */
+    aMayusculas(uid_norm);          /* Normaliza letras minusculas a mayusculas usando 'a' - 'A'. */
+
+    printf("[NFC] Tarjeta detectada -> UID: %s | Longitud: %u caracteres\n",
+           uid_norm,
+           (unsigned int)strlen(uid_norm)); /* Muestra UID y longitud. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+
+    if (c->fin_modo_registro_ms > 0 && horaMs <= c->fin_modo_registro_ms) { /* Comprueba si estamos dentro de la ventana de 10 s: */
+        modo_registro_activo = 1;   /* Marca modo registro activo. */
+    } else {                        /* Si ya vencio el tiempo o nunca se activo: */
+        c->fin_modo_registro_ms = 0L; /* Limpia marca de tiempo expirada. */
+        modo_registro_activo = 0;   /* Marca modo registro inactivo. */
+    }                               /* Fin de comprobacion de ventana de registro. */
+
+    idx_usuario = buscarUsuario(uid_norm, usuarios, *totalUsuarios); /* Busca si el UID ya existe en usuarios[]. */
+
+    if (idx_usuario >= 0) {         /* Si el UID pertenece a un usuario registrado: */
+        registrarEvento(bitacora, *totalIntentos, horaMs, uid_norm, 1); /* Registra evento exitoso con UID en bitacora. */
+        (*totalIntentos)++;         /* Incrementa total de intentos por referencia. */
+
+        if (usuarios[idx_usuario].es_admin == 1) { /* Si la tarjeta tiene permisos de administrador: */
+            c->fin_modo_registro_ms = horaMs + (long)VENTANA_REGISTRO_MS; /* Activa modo registro por 10 segundos desde horaMs. */
+            printf("[ADMIN] Modo registro ACTIVADO por %d s (hasta %ld ms) para dar de alta una tarjeta nueva.\n",
+                   VENTANA_REGISTRO_MS / 1000,
+                   c->fin_modo_registro_ms); /* Informa activacion de ventana de 10 s. */
+            fflush(stdout);         /* Imprime de inmediato. */
+            parpadearVerde(2, 120); /* Senal visual rapida de confirmacion de modo registro. */
+        }                           /* Fin de activacion de modo registro para admin. */
+
+        registrarApertura(c, &usuarios[idx_usuario]); /* Suma acceso al usuario, suma apertura a cerradura y abre/cierra. */
+        return;                     /* Termina procesamiento de tarjeta conocida. */
+    }                               /* Fin de tarjeta registrada. */
+
+    /* Si la tarjeta es desconocida: revisa si el modo registro esta activo. */
+    if (modo_registro_activo == 1) { /* En modo registro, una tarjeta desconocida se registra como InvitadoN: */
+        numero_invitado = *totalUsuarios + 1; /* Calcula numero correlativo basado en la cantidad actual de usuarios. */
+        sprintf(nombre_invitado, "Invitado%d", numero_invitado); /* Formatea "Invitado<numero>" con sprintf. */
+
+        alta_ok = agregarUsuario(usuarios, totalUsuarios, uid_norm, nombre_invitado); /* Intenta agregar pasando &totalUsuarios. */
+        if (alta_ok == 1) {         /* Si se registro correctamente: */
+            c->fin_modo_registro_ms = 0L; /* Cierra la ventana de registro tras completar el alta. */
+            registrarEvento(bitacora, *totalIntentos, horaMs, uid_norm, 1); /* Registra el alta/acceso inicial en bitacora. */
+            (*totalIntentos)++;     /* Incrementa total de intentos por referencia. */
+            idx_usuario = buscarUsuario(uid_norm, usuarios, *totalUsuarios); /* Localiza al usuario recien creado. */
+            if (idx_usuario >= 0) { /* Si se encontro el nuevo usuario: */
+                registrarApertura(c, &usuarios[idx_usuario]); /* Saluda como InvitadoN, suma acceso y abre la puerta. */
+            }                       /* Fin de apertura tras alta. */
+            return;                 /* Termina procesamiento tras alta exitosa. */
+        }                           /* Fin de alta exitosa. */
+    }                               /* Fin de rama de modo registro activo. */
+
+    /* Si no es usuario conocido y no se registro (fuera de ventana de 10 s o lista llena): */
+    printf("[NFC] Tarjeta DESCONOCIDA (%s). Registrando fallo e iniciando bloqueo temporal...\n", uid_norm); /* Informa fallo. */
+    fflush(stdout);                 /* Imprime de inmediato. */
+    registrarEvento(bitacora, *totalIntentos, horaMs, uid_norm, 0); /* Registra fallo (0) con el UID leido. */
+    (*totalIntentos)++;             /* Incrementa total de intentos por referencia. */
+    snprintf(c->ultimo_uid_fallido, TAM_UID, "%s", uid_norm); /* Guarda el ultimo UID fallido en la cerradura. */
+    gpio_set_level(PIN_LED_VERDE, 0); /* Asegura LED verde apagado. */
+    gpio_set_level(PIN_LED_ROJO, 1); /* Mantiene LED rojo encendido. */
+    moverMotor(0);                  /* Asegura posicion cerrada en 0 grados. */
+    bloquear(c, SEGUNDOS_BLOQUEO, RONDAS_ALARMA); /* Suma bloqueo y ejecuta alarma + cuenta regresiva. */
+    c->fallidos = 0;                /* Reinicia fallidos consecutivos tras cumplir el bloqueo. */
+}                                   /* Fin de procesarTarjeta. */
 
 /* ============================================================================
  * FUNCIONES CON APUNTADORES Y STRUCT (MISION 17 / MISION 16)
@@ -314,7 +432,7 @@ static void registrarApertura(struct Cerradura *c, struct Usuario *u) /* Suma ac
 
 /*
  * Ficha de funcion: mostrarEstadoCerradura
- * Proposito : Imprime la direccion de memoria (%p) de la cerradura y sus campos (fallidos, bloqueos, aperturas, ultimo_uid_fallido).
+ * Proposito : Imprime la direccion de memoria (%p) de la cerradura y sus campos (fallidos, bloqueos, aperturas, ultimo_uid_fallido, fin_modo_registro_ms).
  * Entradas  : const struct Cerradura *c (apuntador de solo lectura a struct Cerradura).
  * Salidas   : Ninguna (void).
  * Efectos   : Escribe el estado de la cerradura y su direccion %p en stdout.
@@ -326,11 +444,12 @@ static void mostrarEstadoCerradura(const struct Cerradura *c) /* Imprime direcci
     }                               /* Fin de validacion de puntero nulo. */
 
     printf("Direccion de cerradura (%%p): %p\n", (const void *)c); /* Imprime la direccion de memoria donde vive la estructura. */
-    printf("Estado -> Aperturas: %d | Bloqueos: %d | Fallidos seguidos: %d | Ultimo UID fallido: %s\n",
+    printf("Estado -> Aperturas: %d | Bloqueos: %d | Fallidos seguidos: %d | Ultimo UID fallido: %s | Fin registro: %ld ms\n",
            c->aperturas,
            c->bloqueos,
            c->fallidos,
-           c->ultimo_uid_fallido);  /* Imprime contadores y ultimo UID fallido. */
+           c->ultimo_uid_fallido,
+           c->fin_modo_registro_ms); /* Imprime contadores, ultimo UID fallido y fin del modo registro. */
     fflush(stdout);                 /* Imprime de inmediato. */
 }                                   /* Fin de mostrarEstadoCerradura. */
 
@@ -372,7 +491,7 @@ static int buscarUsuario(const char uid[], struct Usuario usuarios[], int totalU
  */
 static void mostrarUsuario(struct Usuario u) /* Recibe un struct Usuario (por copia) y lo imprime. */
 {
-    printf("  - Nombre: %-8s | UID: %s | Rol: %-7s | Accesos: %d | Alta: %s\n",
+    printf("  - Nombre: %-10s | UID: %s | Rol: %-7s | Accesos: %d | Alta: %s\n",
            u.nombre,
            u.uid,
            (u.es_admin == 1) ? "ADMIN" : "USUARIO",
@@ -392,7 +511,7 @@ static void mostrarUsuarios(struct Usuario usuarios[], int totalUsuarios) /* Rec
 {
     int i = 0;                      /* Contador de usuarios (declarado al inicio). */
 
-    printf("\n=== USUARIOS REGISTRADOS (%d) ===\n", totalUsuarios); /* Encabezado del listado. */
+    printf("\n=== USUARIOS REGISTRADOS (%d/%d) ===\n", totalUsuarios, MAX_USUARIOS); /* Encabezado del listado. */
     fflush(stdout);                 /* Imprime de inmediato. */
 
     for (i = 0; i < totalUsuarios; i++) { /* Recorre el arreglo de usuarios. */
@@ -401,7 +520,7 @@ static void mostrarUsuarios(struct Usuario usuarios[], int totalUsuarios) /* Rec
         }                           /* Fin de comprobacion de usuario activo. */
     }                               /* Fin del ciclo. */
 
-    printf("=================================\n\n"); /* Cierre del listado. */
+    printf("====================================\n\n"); /* Cierre del listado. */
     fflush(stdout);                 /* Imprime de inmediato. */
 }                                   /* Fin de mostrarUsuarios. */
 
@@ -412,7 +531,7 @@ static void mostrarUsuarios(struct Usuario usuarios[], int totalUsuarios) /* Rec
  * Salidas   : Ninguna (void).
  * Efectos   : Imprime en stdout el usuario con mas accesos (si hay al menos 1 acceso registrado).
  */
-static void mostrarUsuarioMasAccesos(struct Usuario usuarios[], int totalUsuarios) /* Reto opcional: usuario con mas accesos. */
+static void mostrarUsuarioMasAccesos(struct Usuario usuarios[], int totalUsuarios) /* Muestra usuario con mas accesos. */
 {
     int i = 0;                      /* Indice para recorrer usuarios[] (declarado al inicio). */
     int idx_max = -1;               /* Indice del usuario con mayor cantidad de accesos. */
@@ -769,7 +888,7 @@ static void imprimirHora(long ms)   /* Formatea "ms" en [hh:mm:ss] y lo imprime.
  */
 static void mostrarLetreroInicial(struct Cerradura *c, struct Usuario usuarios[], int totalUsuarios) /* Inicializa hardware, muestra %p y lista usuarios. */
 {
-    printf("=== CERRADURA NFC - MISION 17 (ESTADO CON APUNTADORES) ===\n"); /* Letrero inicial. */
+    printf("=== CERRADURA NFC - MISION 18 (ALTAS EN VIVO) ===\n"); /* Letrero inicial. */
     if (c != NULL) {                /* Si se recibio direccion valida de cerradura: */
         printf("Direccion de cerradura (%%p): %p\n", (const void *)c); /* Imprime direccion de memoria de la cerradura. */
     }                               /* Fin de impresion de direccion. */
